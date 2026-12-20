@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="CU Lens: a lens with crosshair marks and a mouse cursor">
+  <title>CU Lens: see the screen, point at what you see</title>
+  <defs>
+    <linearGradient id="cuLensRing" x1="58" y1="58" x2="182" y2="182" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#5EEAD4"/>
+      <stop offset="0.5" stop-color="#38BDF8"/>
+      <stop offset="1" stop-color="#6366F1"/>
+    </linearGradient>
+  </defs>
+  <g fill="none" stroke-linecap="round">
+    <circle cx="118" cy="118" r="60" stroke="url(#cuLensRing)" stroke-width="14"/>
+    <g stroke="#7DD3FC" stroke-width="8">
+      <path d="M118 36 L118 52"/>
+      <path d="M118 184 L118 200"/>
+      <path d="M36 118 L52 118"/>
+      <path d="M184 118 L200 118"/>
+    </g>
+  </g>
+  <circle cx="118" cy="118" r="9.6" fill="#38BDF8"/>
+  <path d="M154 136 L226 166 L193.2 176.4 L180 210 Z"
+        fill="#F8FAFC" stroke="#0B1220" stroke-width="8" stroke-linejoin="round"/>
+</svg>

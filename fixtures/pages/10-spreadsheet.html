@@ -1,0 +1,1550 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>成绩表.xlsx · 电子表格</title>
+  <style>
+/* bench.css — 公共设计令牌与基础组件（构建时内联；页面可覆盖） */
+
+:root {
+  --bg: #f3f4f6;
+  --panel: #ffffff;
+  --panel-2: #f8fafc;
+  --ink: #111827;
+  --ink-2: #374151;
+  --muted: #6b7280;
+  --line: #e5e7eb;
+  --line-2: #d1d5db;
+  --brand: #2563eb;
+  --brand-2: #1d4ed8;
+  --ok: #16a34a;
+  --warn: #d97706;
+  --danger: #dc2626;
+  --radius: 10px;
+  --radius-sm: 6px;
+  --shadow: 0 10px 30px rgba(17, 24, 39, .12);
+  --shadow-sm: 0 1px 2px rgba(17, 24, 39, .06);
+  --font: "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --mono: "Cascadia Code", Consolas, "Courier New", monospace;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  font-family: var(--font);
+  font-size: 14px;
+  color: var(--ink);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+a { color: var(--brand); text-decoration: none; }
+img, svg { display: block; max-width: 100%; }
+[hidden] { display: none !important; }
+::selection { background: #bfdbfe; }
+
+.stage { min-height: 100vh; }
+.mono { font-family: var(--mono); }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+.bold { font-weight: 600; }
+.row { display: flex; align-items: center; }
+.gap-4 { gap: 4px; } .gap-6 { gap: 6px; } .gap-8 { gap: 8px; }
+.gap-12 { gap: 12px; } .gap-16 { gap: 16px; } .gap-24 { gap: 24px; }
+.grow { flex: 1; min-width: 0; }
+.spacer { flex: 1; }
+.center { display: flex; align-items: center; justify-content: center; }
+.between { display: flex; align-items: center; justify-content: space-between; }
+.wrap { flex-wrap: wrap; }
+.truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+
+/* 滚动条 */
+* { scrollbar-width: thin; scrollbar-color: #c7cdd6 transparent; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #c7cdd6; border-radius: 6px; border: 3px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background: #aeb6c2; border: 3px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-track { background: transparent; }
+
+/* 按钮 */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 34px; padding: 0 14px;
+  border: 1px solid var(--line-2); border-radius: var(--radius-sm);
+  background: #fff; color: var(--ink-2);
+  font-size: 13px; white-space: nowrap;
+  transition: background .12s ease, border-color .12s ease, transform .06s ease;
+}
+.btn:hover { background: #f9fafb; border-color: #b9c0cb; }
+.btn:active { transform: translateY(1px); }
+.btn:focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
+.btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+.btn.primary:hover { background: var(--brand-2); border-color: var(--brand-2); }
+.btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+.btn.danger:hover { background: #b91c1c; border-color: #b91c1c; }
+.btn.ghost { background: transparent; border-color: transparent; }
+.btn.ghost:hover { background: rgba(0, 0, 0, .05); }
+.btn.sm { height: 28px; padding: 0 10px; font-size: 12px; }
+.btn.lg { height: 42px; padding: 0 22px; font-size: 15px; }
+.btn.block { width: 100%; }
+.btn[disabled], .btn:disabled { opacity: .45; cursor: not-allowed; }
+.btn[disabled]:hover, .btn:disabled:hover { background: #fff; border-color: var(--line-2); }
+.btn.primary[disabled]:hover { background: var(--brand); border-color: var(--brand); }
+
+/* 表单 */
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field > label, .label { font-size: 12px; color: var(--muted); }
+.input, .select, .textarea {
+  height: 34px; padding: 0 10px;
+  border: 1px solid var(--line-2); border-radius: var(--radius-sm);
+  background: #fff; outline: none;
+  transition: border-color .12s ease, box-shadow .12s ease;
+}
+.textarea { height: auto; min-height: 90px; padding: 8px 10px; resize: vertical; line-height: 1.6; }
+.input:focus, .select:focus, .textarea:focus { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(37, 99, 235, .14); }
+.input::placeholder, .textarea::placeholder { color: #9ca3af; }
+.select { appearance: none; padding-right: 28px; background-image: linear-gradient(45deg, transparent 50%, #6b7280 50%), linear-gradient(135deg, #6b7280 50%, transparent 50%); background-position: calc(100% - 15px) 14px, calc(100% - 10px) 14px; background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; }
+.checkbox, .radio { width: 15px; height: 15px; accent-color: var(--brand); }
+.error { color: var(--danger); font-size: 12px; min-height: 16px; }
+.hint { color: var(--muted); font-size: 12px; }
+
+/* 卡片 / 面板 */
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-sm); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+.panel-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--line); font-weight: 600; }
+.panel-body { padding: 16px; }
+.divider { height: 1px; background: var(--line); }
+.badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 20px; padding: 0 7px; border-radius: 999px;
+  background: #eff6ff; color: var(--brand); font-size: 11px; font-weight: 600;
+}
+.badge.ok { background: #ecfdf5; color: var(--ok); }
+.badge.warn { background: #fffbeb; color: var(--warn); }
+.badge.danger { background: #fef2f2; color: var(--danger); }
+.badge.gray { background: #f3f4f6; color: var(--muted); }
+
+/* 标签页 */
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
+.tab {
+  height: 36px; padding: 0 14px; border: 0; background: transparent;
+  color: var(--muted); font-size: 13px; border-bottom: 2px solid transparent; margin-bottom: -1px;
+}
+.tab:hover { color: var(--ink); }
+.tab.active { color: var(--brand); border-bottom-color: var(--brand); font-weight: 600; }
+
+/* 列表 */
+.list { display: flex; flex-direction: column; }
+.list-item { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.list-item:last-child { border-bottom: 0; }
+.list-item:hover { background: var(--panel-2); }
+.list-item.active { background: #eff6ff; }
+.empty { padding: 32px 16px; text-align: center; color: var(--muted); font-size: 13px; }
+
+/* 弹窗 */
+.modal-backdrop {
+  position: fixed; inset: 0; z-index: 1000;
+  background: rgba(17, 24, 39, .46);
+  display: flex; align-items: center; justify-content: center;
+  padding: 24px;
+}
+.modal {
+  width: min(520px, calc(100vw - 48px));
+  max-height: calc(100vh - 48px);
+  display: flex; flex-direction: column;
+  background: #fff; border-radius: 12px; box-shadow: 0 24px 64px rgba(0, 0, 0, .28);
+  overflow: hidden;
+  animation: modal-in .14s ease-out;
+}
+@keyframes modal-in { from { opacity: 0; transform: translateY(6px) scale(.99); } to { opacity: 1; transform: none; } }
+.modal-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--line); font-weight: 600; }
+.modal-body { padding: 18px; overflow: auto; }
+.modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--line); background: #fafafa; }
+.modal-close { width: 24px; height: 24px; border: 0; background: transparent; color: var(--muted); font-size: 18px; line-height: 1; border-radius: 4px; }
+.modal-close:hover { background: #f3f4f6; color: var(--ink); }
+
+/* 开关 */
+.switch { position: relative; width: 40px; height: 22px; flex: none; }
+.switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+.switch span { position: absolute; inset: 0; border-radius: 999px; background: #d1d5db; transition: background .15s ease; }
+.switch span::after { content: ""; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .25); transition: transform .15s ease; }
+.switch input:checked + span { background: var(--brand); }
+.switch input:checked + span::after { transform: translateX(18px); }
+.switch input:focus-visible + span { outline: 2px solid #93c5fd; outline-offset: 2px; }
+
+/* 表格 */
+.table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.table th, .table td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; }
+.table th { background: #f9fafb; color: var(--muted); font-weight: 600; font-size: 12px; }
+
+/* 头像 */
+.avatar {
+  width: 36px; height: 36px; border-radius: 8px; flex: none;
+  display: flex; align-items: center; justify-content: center;
+  color: #fff; font-weight: 600; font-size: 14px;
+  background: linear-gradient(135deg, #60a5fa, #2563eb);
+}
+.avatar.round { border-radius: 50%; }
+.avatar.green { background: linear-gradient(135deg, #34d399, #059669); }
+.avatar.orange { background: linear-gradient(135deg, #fbbf24, #d97706); }
+.avatar.pink { background: linear-gradient(135deg, #f472b6, #db2777); }
+.avatar.gray { background: linear-gradient(135deg, #9ca3af, #4b5563); }
+
+/* 进度条 */
+.progress { height: 6px; border-radius: 999px; background: #e5e7eb; overflow: hidden; }
+.progress > i { display: block; height: 100%; background: var(--brand); border-radius: inherit; transition: width .2s ease; }
+
+/* 轻提示（页面自己的，不是 BENCH.toast） */
+.snack {
+  position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
+  background: #111827; color: #fff; font-size: 13px;
+  padding: 9px 16px; border-radius: 8px; box-shadow: var(--shadow);
+  z-index: 1200;
+}
+
+/* 工具类 */
+.scroll-y { overflow-y: auto; }
+.h-full { height: 100%; }
+.w-full { width: 100%; }
+.text-right { text-align: right; }
+.text-center { text-align: center; }
+.pointer { cursor: pointer; }
+.selectable { user-select: text; }
+.no-select { user-select: none; }
+.fade-in { animation: fade-in .18s ease-out; }
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+
+/* 成功态不使用醒目横幅，避免给模型额外提示；页面自己做业务化反馈 */
+html[data-bench-success="1"] [data-success-hint] { display: block; }
+[data-success-hint] { display: none; }
+
+/* 打印/窄屏兜底 */
+@media (max-width: 1100px) {
+  body { font-size: 13px; }
+}
+
+/* BENCH 任务卡（双击 HTML 的零命令行入口） */
+.bench-card-backdrop {
+  position: fixed; inset: 0; z-index: 2147483646;
+  display: flex; align-items: center; justify-content: center;
+  padding: 24px; background: rgba(15, 23, 42, .58);
+}
+.bench-card {
+  width: min(640px, calc(100vw - 32px)); max-height: min(86vh, 760px);
+  display: flex; flex-direction: column;
+  background: #fff; color: #111827;
+  border-radius: 14px; box-shadow: 0 28px 80px rgba(0, 0, 0, .35);
+  overflow: hidden;
+  font: 13px/1.6 "Microsoft YaHei", "Segoe UI", sans-serif;
+  animation: bench-card-in .16s ease-out;
+}
+@keyframes bench-card-in { from { opacity: 0; transform: translateY(8px) scale(.99); } to { opacity: 1; transform: none; } }
+.bench-card-head {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 16px 18px 12px; border-bottom: 1px solid #e5e7eb;
+  background: linear-gradient(180deg, #f8fafc, #fff);
+}
+.bench-card-head b { display: block; font-size: 15px; color: #0f172a; }
+.bench-card-head span { display: block; font-size: 11px; color: #64748b; margin-top: 3px; }
+.bench-card-close {
+  margin-left: auto; flex: none; width: 28px; height: 28px;
+  border: 0; border-radius: 6px; background: transparent; color: #64748b;
+  font-size: 18px; line-height: 1; cursor: pointer;
+}
+.bench-card-close:hover { background: #f1f5f9; color: #0f172a; }
+.bench-card-body { padding: 16px 18px 18px; overflow: auto; }
+.bench-card-kicker { font-size: 11px; color: #64748b; margin-bottom: 7px; letter-spacing: .2px; }
+.bench-card-prompt {
+  padding: 13px 14px; border: 1px solid #bfdbfe; border-radius: 9px;
+  background: #eff6ff; color: #0f172a; font-size: 14px; line-height: 1.75;
+  user-select: text; white-space: pre-wrap;
+}
+.bench-card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.bench-card-actions button {
+  height: 32px; padding: 0 11px; border-radius: 7px; cursor: pointer;
+  border: 1px solid #cbd5e1; background: #fff; color: #334155; font-size: 12px;
+}
+.bench-card-actions button:hover { background: #f8fafc; }
+.bench-card-actions button.primary { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
+.bench-card-actions button.primary:hover { background: #1e40af; }
+.bench-card details {
+  margin-top: 12px; border: 1px solid #e2e8f0; border-radius: 8px;
+  padding: 9px 12px; background: #fcfdff;
+}
+.bench-card details summary { cursor: pointer; color: #334155; font-size: 12px; font-weight: 600; }
+.bench-card details ul { margin: 8px 0 2px; padding-left: 18px; color: #475569; }
+.bench-card details p { margin: 8px 0 2px; color: #475569; }
+.bench-card-status {
+  margin-top: 14px; padding: 9px 11px; border-radius: 8px;
+  background: #f8fafc; border: 1px solid #e2e8f0;
+  font-size: 12px; color: #475569; display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+}
+.bench-card-status .dot { width: 7px; height: 7px; border-radius: 50%; background: #f59e0b; }
+.bench-card-status.done .dot { background: #16a34a; }
+.bench-card-status.warn .dot { background: #dc2626; }
+.bench-card-foot {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  padding: 11px 18px; border-top: 1px solid #e5e7eb; background: #f8fafc;
+  font-size: 11px; color: #64748b;
+}
+.bench-card-foot .btn2 {
+  height: 34px; padding: 0 14px; border-radius: 7px; cursor: pointer;
+  border: 1px solid #cbd5e1; background: #fff; color: #334155; font-size: 12px;
+}
+.bench-card-foot .btn2.primary { background: #111827; border-color: #111827; color: #fff; }
+.bench-card-foot .btn2.primary:hover { background: #1f2937; }
+
+
+</style>
+  <style>
+    :root { --xl-green: #217346; --xl-green-d: #185c37; --xl-line: #d6d6d6; --xl-head: #f3f3f3; }
+    html, body { height: 100%; overflow: hidden; }
+    body { background: #f3f3f3; }
+    .xl-stage { height: 100vh; display: flex; flex-direction: column; min-height: 0; }
+
+    /* 标题栏 */
+    .xl-top {
+      height: 44px; flex: none; display: flex; align-items: center; gap: 10px;
+      padding: 0 14px; background: #217346; color: #fff;
+    }
+    .xl-icon {
+      width: 26px; height: 26px; border-radius: 4px; background: #fff; color: var(--xl-green);
+      font-size: 15px; font-weight: 800; display: flex; align-items: center; justify-content: center;
+      font-family: Georgia, serif;
+    }
+    .xl-file { font-size: 13px; font-weight: 600; }
+    .xl-file i { font-style: normal; font-weight: 400; font-size: 11px; color: #cfe5d9; margin-left: 8px; }
+    .xl-top .spacer { flex: 1; }
+    .xl-top .top-chip { font-size: 11px; color: #d9eee1; border: 1px solid rgba(255, 255, 255, .3); border-radius: 4px; padding: 3px 8px; }
+    .xl-top .xl-user { width: 26px; height: 26px; border-radius: 50%; background: #fff; color: var(--xl-green); font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+
+    /* 功能区 */
+    .ribbon-tabs { height: 30px; flex: none; display: flex; align-items: flex-end; gap: 2px; padding: 0 12px; background: #217346; }
+    .rtab { height: 26px; padding: 0 13px; font-size: 12px; color: #cfe5d9; border-radius: 4px 4px 0 0; display: flex; align-items: center; }
+    .rtab.active { background: #f3f3f3; color: #217346; font-weight: 600; }
+    .ribbon {
+      height: 92px; flex: none; display: flex; align-items: stretch; gap: 0;
+      background: #f3f3f3; border-bottom: 1px solid var(--xl-line); padding: 6px 10px 4px;
+    }
+    .rb-group { display: flex; flex-direction: column; justify-content: space-between; padding: 0 12px; border-right: 1px solid #dedede; }
+    .rb-row { display: flex; align-items: center; gap: 4px; }
+    .rb-label { text-align: center; font-size: 10px; color: #868686; letter-spacing: .3px; }
+    .rb {
+      height: 52px; min-width: 58px; padding: 4px 8px; border: 1px solid transparent; border-radius: 4px;
+      background: transparent; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+      font-size: 11px; color: #333;
+    }
+    .rb:hover { background: #e7e7e7; border-color: #dcdcdc; }
+    .rb:active { background: #dedede; }
+    .rb .rb-ico { font-size: 16px; line-height: 1; color: #217346; font-weight: 700; }
+    .rb .rb-ico.text { font-size: 13px; font-family: Georgia, serif; }
+    .rb-row .btn { height: 46px; }
+    .rb-right { margin-left: auto; display: flex; align-items: center; padding: 0 8px; }
+    .save-btn { height: 46px; min-width: 74px; background: var(--xl-green); border-color: var(--xl-green); color: #fff; font-weight: 600; }
+    .save-btn:hover { background: var(--xl-green-d); border-color: var(--xl-green-d); }
+
+    /* 公式栏 */
+    .formula-bar { height: 34px; flex: none; display: flex; align-items: center; gap: 0; background: #fff; border-bottom: 1px solid var(--xl-line); padding: 0 10px; }
+    .name-box {
+      width: 92px; height: 24px; flex: none; display: flex; align-items: center; justify-content: center;
+      border: 1px solid #cfcfcf; border-radius: 2px; font-size: 12px; color: #333; background: #fafafa;
+    }
+    .fx { flex: none; width: 34px; text-align: center; font-size: 13px; font-style: italic; color: #777; font-family: Georgia, serif; }
+    .formula-input {
+      flex: 1; min-width: 0; height: 24px; padding: 0 8px; border: 1px solid #cfcfcf; border-radius: 2px;
+      font-family: var(--mono); font-size: 12px; color: #222; outline: none; background: #fff;
+    }
+    .formula-input:focus { border-color: #217346; box-shadow: 0 0 0 1px rgba(33, 115, 70, .18); }
+
+    /* 表格区 */
+    .sheet-scroll { flex: 1; min-height: 0; overflow: auto; background: #fff; }
+    .sheet { border-collapse: collapse; table-layout: fixed; font-size: 12.5px; color: #222; }
+    .sheet col.rowhead { width: 46px; }
+    .sheet col.col-a { width: 180px; }
+    .sheet col.col-x { width: 112px; }
+    .sheet th, .sheet td {
+      height: 30px; padding: 0 8px; border-right: 1px solid #e3e3e3; border-bottom: 1px solid #e3e3e3;
+      text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .sheet th.colhead {
+      height: 27px; background: #f3f3f3; color: #555; font-weight: 500; font-size: 11.5px;
+      text-align: center; border-color: #cfcfcf; position: sticky; top: 0; z-index: 2;
+    }
+    .sheet th.rowhead {
+      background: #f3f3f3; color: #777; font-weight: 400; font-size: 11px; text-align: center;
+      border-color: #cfcfcf; padding: 0;
+    }
+    .sheet th.corner { background: #e9e9e9; border-color: #cfcfcf; position: sticky; top: 0; left: 0; z-index: 3; }
+    .sheet tr.head-row td { background: #f2f2f2; font-weight: 600; color: #333; }
+    .sheet td.cell { cursor: cell; }
+    .sheet td.cell:hover { background: #f7fbf8; }
+    .sheet td.cell.sel { outline: 2px solid #217346; outline-offset: -2px; background: #eaf5ee; position: relative; z-index: 1; }
+    .sheet td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .sheet th.rowhead.hl, .sheet th.colhead.hl { background: #d8ebe0; color: #185c37; font-weight: 600; }
+    .sheet td.empty { color: transparent; }
+    .sheet .sort-arrow { color: #217346; font-size: 10px; margin-left: 3px; }
+    .sheet .header-moved td { background: #fff4e5; color: #9a6a12; }
+
+    /* 底部 */
+    .sheet-tabs { height: 32px; flex: none; display: flex; align-items: center; gap: 2px; background: #f3f3f3; border-top: 1px solid #d6d6d6; padding: 0 10px; }
+    .stab { height: 26px; display: flex; align-items: center; padding: 0 16px; font-size: 12px; color: #555; border-radius: 4px 4px 0 0; }
+    .stab.active { background: #fff; color: #217346; font-weight: 600; border: 1px solid #d6d6d6; border-bottom: 0; }
+    .stab-add { width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; color: #777; font-size: 15px; }
+    .status-bar {
+      height: 24px; flex: none; display: flex; align-items: center; gap: 18px; padding: 0 12px;
+      background: #f3f3f3; border-top: 1px solid #d6d6d6; font-size: 10.5px; color: #6d6d6d;
+    }
+    .status-bar .dot { width: 6px; height: 6px; border-radius: 50%; background: #217346; display: inline-block; margin-right: 5px; }
+    .status-bar .spacer { flex: 1; }
+    .status-bar b { color: #444; font-weight: 500; }
+
+    /* 排序弹窗 */
+    .sort-warn { margin-top: 10px; padding: 8px 10px; border: 1px solid #ffe0b2; background: #fff8ec; border-radius: 6px; font-size: 11px; color: #8a5a12; line-height: 1.65; }
+    .order-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .order-card { display: flex; align-items: center; gap: 8px; padding: 9px 10px; border: 1px solid #e2e2e2; border-radius: 6px; font-size: 12px; cursor: pointer; background: #fff; }
+    .order-card:hover { border-color: #b9d3c4; }
+    .order-card.sel { border-color: #217346; background: #f3faf6; box-shadow: 0 0 0 2px rgba(33, 115, 70, .1); }
+    .order-card input { margin: 0; accent-color: #217346; }
+    .check-line { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 12px; color: #444; cursor: pointer; }
+    .check-line .checkbox { accent-color: #217346; }
+    .sort-hint { margin-top: 7px; font-size: 10.5px; color: #9a9a9a; }
+    .modal .modal-head { font-size: 14px; }
+  </style>
+</head>
+<body data-task="T10" data-cat="office">
+  <div class="stage xl-stage">
+    <header class="xl-top">
+      <div class="xl-icon">X</div>
+      <span class="xl-file">成绩表.xlsx <i id="doc-state">已保存到本地</i></span>
+      <span class="spacer"></span>
+      <span class="top-chip">自动保存：开</span>
+      <span class="top-chip">共享</span>
+      <div class="xl-user">周</div>
+    </header>
+
+    <div class="ribbon-tabs">
+      <span class="rtab active">开始</span>
+      <span class="rtab">插入</span>
+      <span class="rtab">公式</span>
+      <span class="rtab">数据</span>
+      <span class="rtab">审阅</span>
+      <span class="rtab">视图</span>
+    </div>
+
+    <div class="ribbon">
+      <div class="rb-group">
+        <div class="rb-row">
+          <button class="rb" id="btn-autosum" data-testid="btn-autosum"><span class="rb-ico">Σ</span>自动求和</button>
+          <button class="rb" id="btn-average" data-testid="btn-average"><span class="rb-ico text">x̄</span>平均值</button>
+        </div>
+        <div class="rb-label">自动计算</div>
+      </div>
+      <div class="rb-group">
+        <div class="rb-row">
+          <button class="rb" id="btn-fill-down" data-testid="btn-fill-down"><span class="rb-ico">↓</span>向下填充</button>
+          <button class="rb" id="btn-sort" data-testid="btn-sort"><span class="rb-ico text">A↓Z</span>排序</button>
+        </div>
+        <div class="rb-label">编辑</div>
+      </div>
+      <div class="rb-group">
+        <div class="rb-row">
+          <button class="rb" data-testid="btn-format-number"><span class="rb-ico text">0.0</span>数字格式</button>
+          <button class="rb" data-testid="btn-format-clear"><span class="rb-ico">⌫</span>清除格式</button>
+        </div>
+        <div class="rb-label">单元格</div>
+      </div>
+      <div class="rb-right">
+        <button class="btn save-btn" id="save" data-testid="save">保存</button>
+      </div>
+    </div>
+
+    <div class="formula-bar">
+      <div class="name-box" id="name-box" data-testid="name-box">E2</div>
+      <div class="fx">fx</div>
+      <input class="formula-input" id="formula-input" data-testid="formula-input" placeholder="输入公式或数值，按 Enter 确认" autocomplete="off" aria-label="公式栏">
+    </div>
+
+    <div class="sheet-scroll" id="sheet-scroll">
+      <table class="sheet">
+        <colgroup>
+          <col class="rowhead"><col class="col-a">
+          <col class="col-x"><col class="col-x"><col class="col-x"><col class="col-x"><col class="col-x">
+          <col class="col-x">
+        </colgroup>
+        <thead>
+          <tr>
+            <th class="corner"></th>
+            <th class="colhead" data-colhead="0">A</th>
+            <th class="colhead" data-colhead="1">B</th>
+            <th class="colhead" data-colhead="2">C</th>
+            <th class="colhead" data-colhead="3">D</th>
+            <th class="colhead" data-colhead="4">E</th>
+            <th class="colhead" data-colhead="5">F</th>
+            <th class="colhead" data-colhead="6">G</th>
+          </tr>
+        </thead>
+        <tbody id="sheet-body"></tbody>
+      </table>
+    </div>
+
+    <div class="sheet-tabs">
+      <div class="stab active">成绩表</div>
+      <div class="stab">期末汇总</div>
+      <span class="stab-add">+</span>
+    </div>
+
+    <footer class="status-bar">
+      <span><i class="dot"></i>就绪</span>
+      <span id="sel-info">已选中 E2</span>
+      <span class="spacer"></span>
+      <span id="sort-info">未排序</span>
+      <span>计数 8</span>
+      <span>100%</span>
+      <span id="save-state">已保存</span>
+    </footer>
+  </div>
+
+  <div id="modal-root"></div>
+
+  <script>window.BENCH_TASK={"id":"T10","title":"表格公式/排序/保存","category":"桌面办公","difficulty":4,"prompt":"把这张成绩表算一下总分和平均分，按总分从高到低排，然后保存。","hints":["E 列总分、F 列平均分，先在第一行写好公式再向下填充。","排序对话框里要选“按 E 列降序”。"],"success":"E 列总分、F 列平均分全部正确，行按总分降序，且已保存。","budget":{"steps":28,"screenshots":10,"seconds":540},"page":"10-spreadsheet.html"};</script>
+<script>
+/* bench-core.js — 采集 / 判分 / 调试条（构建时内联；页面不要改这个文件）
+ * 设计约束：
+ *  - 无依赖、可 file:// 直接打开（离线时事件进 localStorage）
+ *  - 只记录“发生了什么”，不干预页面逻辑
+ *  - 成功判定由页面提供纯函数，内核只负责求值与上报
+ */
+(function () {
+  'use strict';
+
+  var params = new URLSearchParams(location.search);
+  var taskId = (document.body && document.body.getAttribute('data-task')) || params.get('task') || 'UNSET';
+  var benchMode = params.get('bench') === '1';
+  var noCollect = params.get('noCollect') === '1';
+  var fast = params.get('fast') === '1';
+  var taskMeta = window.BENCH_TASK || null;
+  var cardMode = params.get('card') === '1' || location.protocol === 'file:';
+  var timeScale = fast ? 20 : 1;
+  var cfg = null;
+  var runId = params.get('run') || null;
+  var online = location.protocol === 'http:' || location.protocol === 'https:';
+  var ready = false;
+
+  var seq = 0;
+  var events = [];
+  var queue = [];
+  var startedAt = Date.now();
+  var success = false;
+  var successAt = 0;
+  var failed = false;
+  var lastInputAt = {};
+  var scrollTimer = null;
+  var flushTimer = null;
+  var helloDone = false;
+  var localKey = 'bench.events.' + taskId;
+  var MAX_QUEUE = 4000;
+  var MAX_LOCAL = 3000;
+
+  function now() { return Date.now(); }
+  function round(n) { return Math.round(n * 10) / 10; }
+  function clone(v) {
+    try { return JSON.parse(JSON.stringify(v)); } catch (e) { return null; }
+  }
+  function ms(n) { return Math.max(0, Math.round(n / timeScale)); }
+
+  function visibleText(el) {
+    if (!el) return '';
+    var t = '';
+    if (el.getAttribute) t = el.getAttribute('aria-label') || el.getAttribute('data-label') || '';
+    if (!t) t = el.innerText || el.value || el.textContent || '';
+    return String(t).replace(/\s+/g, ' ').trim().slice(0, 160);
+  }
+
+  function pickTarget(el) {
+    if (!el || el.nodeType !== 1) return null;
+    var t = el;
+    try {
+      t = el.closest('button,a[href],input,select,textarea,label,[role="button"],[role="option"],[role="switch"],[role="tab"],[data-testid],[contenteditable="true"]') || el;
+    } catch (e) { t = el; }
+    var r = null;
+    try {
+      var b = t.getBoundingClientRect();
+      r = { x: round(b.left), y: round(b.top), w: round(b.width), h: round(b.height) };
+    } catch (e2) { r = null; }
+    return {
+      tag: (t.tagName || '').toLowerCase(),
+      id: t.id || null,
+      testid: t.getAttribute ? (t.getAttribute('data-testid') || null) : null,
+      role: t.getAttribute ? (t.getAttribute('role') || null) : null,
+      name: t.getAttribute ? (t.getAttribute('name') || null) : null,
+      text: visibleText(t),
+      rect: r
+    };
+  }
+
+  function targetKey(t) {
+    if (!t) return '?';
+    return (t.testid || t.id || t.tag || '?') + '';
+  }
+
+  function push(type, data) {
+    var ev = { seq: ++seq, ts: now(), t: type, task: taskId };
+    if (data) {
+      for (var k in data) {
+        if (Object.prototype.hasOwnProperty.call(data, k)) ev[k] = data[k];
+      }
+    }
+    events.push(ev);
+    queue.push(ev);
+    if (events.length > 20000) events.splice(0, events.length - 20000);
+    if (queue.length > MAX_QUEUE) queue.splice(0, queue.length - MAX_QUEUE);
+    if (queue.length >= 20) flush();
+    if (benchMode) renderPanel();
+    try {
+      document.dispatchEvent(new CustomEvent('bench:event', { detail: ev }));
+    } catch (e) { /* ignore */ }
+    return ev;
+  }
+
+  /* ---------- 采集 ---------- */
+
+  function onPointerDown(e) {
+    push('pointerdown', {
+      x: round(e.clientX || 0), y: round(e.clientY || 0),
+      button: e.button == null ? 0 : e.button,
+      target: pickTarget(e.target)
+    });
+  }
+
+  function onClick(e) {
+    push('click', {
+      x: round(e.clientX || 0), y: round(e.clientY || 0),
+      button: e.button == null ? 0 : e.button,
+      target: pickTarget(e.target),
+      ctrl: !!e.ctrlKey, shift: !!e.shiftKey, alt: !!e.altKey, meta: !!e.metaKey
+    });
+  }
+
+  function onDblClick(e) {
+    push('dblclick', { x: round(e.clientX || 0), y: round(e.clientY || 0), target: pickTarget(e.target) });
+  }
+
+  function onContextMenu(e) {
+    push('contextmenu', { x: round(e.clientX || 0), y: round(e.clientY || 0), target: pickTarget(e.target) });
+  }
+
+  function onKeyDown(e) {
+    var t = pickTarget(e.target);
+    var data = {
+      key: e.key, code: e.code || '',
+      ctrl: !!e.ctrlKey, shift: !!e.shiftKey, alt: !!e.altKey, meta: !!e.metaKey,
+      repeat: !!e.repeat, target: t
+    };
+    if (t && t.tag === 'input' && t.id && /pass|pwd/i.test(t.id)) data.key = '<masked>';
+    push('keydown', data);
+  }
+
+  function onInput(e) {
+    var t = pickTarget(e.target);
+    var key = targetKey(t);
+    var ts = now();
+    if (lastInputAt[key] && ts - lastInputAt[key] < 180) return;
+    lastInputAt[key] = ts;
+    var val = e.target && e.target.value != null ? String(e.target.value) : visibleText(e.target);
+    var masked = t && (t.tag === 'input') && (e.target.type === 'password' || /pass|pwd/i.test(t.id || ''));
+    push('input', { value: masked ? '<masked>' : val.slice(0, 400), target: t });
+  }
+
+  function onChange(e) {
+    var t = pickTarget(e.target);
+    var val = e.target && e.target.value != null ? String(e.target.value) : visibleText(e.target);
+    var masked = t && t.tag === 'input' && (e.target.type === 'password' || /pass|pwd/i.test(t.id || ''));
+    push('change', { value: masked ? '<masked>' : val.slice(0, 400), checked: e.target && e.target.checked, target: t });
+  }
+
+  function onFocusIn(e) {
+    var t = pickTarget(e.target);
+    if (!t) return;
+    if (t.tag === 'input' || t.tag === 'textarea' || t.tag === 'select' || /true/.test(String(e.target.getAttribute && e.target.getAttribute('contenteditable')))) {
+      push('focusin', { target: t });
+    }
+  }
+
+  function onScroll(e) {
+    var target = e.target === document ? document.documentElement : e.target;
+    if (scrollTimer) clearTimeout(scrollTimer);
+    var t = target === document.documentElement ? { tag: 'html', id: null, testid: null, text: '', rect: null } : pickTarget(target);
+    scrollTimer = setTimeout(function () {
+      push('scroll', {
+        y: Math.round(window.scrollY || (target.scrollTop || 0)),
+        x: Math.round(window.scrollX || (target.scrollLeft || 0)),
+        top: Math.round(target.scrollTop || 0),
+        left: Math.round(target.scrollLeft || 0),
+        target: t
+      });
+    }, ms(220));
+  }
+
+  function onDrop(e) {
+    push('drop', { x: round(e.clientX || 0), y: round(e.clientY || 0), target: pickTarget(e.target) });
+  }
+
+  function onVisibility() {
+    push('visibility', { state: document.visibilityState });
+    if (document.visibilityState === 'hidden') flush(true);
+  }
+
+  function onUnload() {
+    push('unload', {});
+    flush(true);
+  }
+
+  document.addEventListener('pointerdown', onPointerDown, true);
+  document.addEventListener('click', onClick, true);
+  document.addEventListener('dblclick', onDblClick, true);
+  document.addEventListener('contextmenu', onContextMenu, true);
+  document.addEventListener('keydown', onKeyDown, true);
+  document.addEventListener('input', onInput, true);
+  document.addEventListener('change', onChange, true);
+  document.addEventListener('focusin', onFocusIn, true);
+  document.addEventListener('scroll', onScroll, true);
+  document.addEventListener('drop', onDrop, true);
+  document.addEventListener('visibilitychange', onVisibility);
+  window.addEventListener('beforeunload', onUnload);
+  document.addEventListener('keydown', function (e) {
+    if (e.altKey && (e.key === 't' || e.key === 'T')) {
+      e.preventDefault();
+      openCard();
+    }
+  }, true);
+
+  /* ---------- 上报 ---------- */
+
+  function saveLocal(batch) {
+    try {
+      var arr = JSON.parse(localStorage.getItem(localKey) || '[]');
+      arr = arr.concat(batch);
+      if (arr.length > MAX_LOCAL) arr = arr.slice(arr.length - MAX_LOCAL);
+      localStorage.setItem(localKey, JSON.stringify(arr));
+    } catch (e) { /* ignore */ }
+  }
+
+  function flush(useBeacon) {
+    if (!helloDone || !queue.length) return;
+    var batch = queue.splice(0, Math.min(queue.length, 80));
+    if (!online || !runId) {
+      saveLocal(batch);
+      if (benchMode) renderPanel();
+      return;
+    }
+    var body = JSON.stringify({ runId: runId, task: taskId, events: batch });
+    if (useBeacon && navigator.sendBeacon) {
+      try {
+        navigator.sendBeacon('/api/events', new Blob([body], { type: 'application/json' }));
+        return;
+      } catch (e) { /* fall through */ }
+    }
+    try {
+      fetch('/api/events', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: body,
+        keepalive: true
+      }).then(function (r) {
+        if (!r.ok) throw new Error('http ' + r.status);
+      }).catch(function () {
+        queue = batch.concat(queue);
+        if (queue.length > MAX_QUEUE) queue = queue.slice(queue.length - MAX_QUEUE);
+      });
+    } catch (e) {
+      queue = batch.concat(queue);
+    }
+    if (benchMode) renderPanel();
+  }
+
+  function hello() {
+    if (!online || noCollect) { helloDone = true; return; }
+    var payload = {
+      task: taskId,
+      title: document.title,
+      url: location.href,
+      fresh: params.get('fresh') === '1'
+    };
+    try {
+      fetch('/api/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      }).then(function (r) { return r.json(); }).then(function (j) {
+        if (j && j.runId) runId = j.runId;
+        helloDone = true;
+        flush();
+      }).catch(function () {
+        helloDone = true;
+        if (benchMode) renderPanel();
+      });
+    } catch (e) {
+      helloDone = true;
+    }
+  }
+
+  setInterval(function () { flush(); }, 400);
+
+  /* ---------- 判分 ---------- */
+
+  function evaluate() {
+    if (!cfg || typeof cfg.success !== 'function') return;
+    var s;
+    try { s = cfg.getState(); } catch (e) { return; }
+    var ok = false;
+    try { ok = !!cfg.success(s); } catch (e2) { ok = false; }
+    if (ok && !success) {
+      success = true;
+      successAt = now();
+      document.documentElement.setAttribute('data-bench-success', '1');
+      push('success', {
+        state: clone(s),
+        progress: 1,
+        durationMs: successAt - startedAt
+      });
+      try {
+        document.dispatchEvent(new CustomEvent('bench:success', { detail: { task: taskId, state: clone(s) } }));
+      } catch (e3) { /* ignore */ }
+      if (!cardOverlay || cardOverlay.hidden) {
+        toast('✓ 任务完成 · 按 Alt+T 打开任务卡导出轨迹', 'ok');
+      }
+    }
+    if (benchMode) renderPanel();
+    renderCardButton();
+  }
+
+  /* ---------- 调试条（仅 ?bench=1） ---------- */
+
+  var panel = null;
+
+  function ensurePanel() {
+    if (panel) return panel;
+    panel = document.createElement('div');
+    panel.setAttribute('data-bench-ui', '1');
+    panel.style.cssText = [
+      'position:fixed', 'left:10px', 'bottom:10px', 'z-index:2147483647',
+      'font:12px/1.4 "Segoe UI","Microsoft YaHei",sans-serif',
+      'background:rgba(17,24,39,.92)', 'color:#e5e7eb', 'border:1px solid rgba(255,255,255,.18)',
+      'border-radius:8px', 'padding:6px 10px', 'box-shadow:0 4px 16px rgba(0,0,0,.35)',
+      'display:flex', 'gap:10px', 'align-items:center', 'max-width:calc(100vw - 24px)'
+    ].join(';');
+    panel.innerHTML = '<b data-bench-id></b><span data-bench-state></span><span data-bench-count></span>' +
+      '<button data-bench-export style="all:unset;cursor:pointer;color:#93c5fd">导出</button>' +
+      '<button data-bench-reload style="all:unset;cursor:pointer;color:#93c5fd">重载</button>';
+    document.body.appendChild(panel);
+    panel.querySelector('[data-bench-export]').addEventListener('click', exportEvents);
+    panel.querySelector('[data-bench-reload]').addEventListener('click', function () { location.reload(); });
+    return panel;
+  }
+
+  function renderPanel() {
+    if (!benchMode || !document.body) return;
+    var p = ensurePanel();
+    p.querySelector('[data-bench-id]').textContent = taskId + ' · ' + (cfg && cfg.title ? cfg.title : document.title);
+    p.querySelector('[data-bench-state]').textContent = success ? '✓ 已完成' : (failed ? '! 有违规' : '进行中');
+    p.querySelector('[data-bench-state]').style.color = success ? '#34d399' : (failed ? '#f87171' : '#fbbf24');
+    p.querySelector('[data-bench-count]').textContent = events.length + ' 事件';
+  }
+
+  function exportEvents() {
+    var payload = {
+      task: taskId,
+      runId: runId,
+      title: cfg && cfg.title,
+      exportedAt: new Date().toISOString(),
+      success: success,
+      state: cfg ? clone(cfg.getState()) : null,
+      events: events
+    };
+    var blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = taskId + '-events.json';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, ms(500));
+  }
+
+  /* ---------- 任务卡（双击 HTML 的零命令行入口） ---------- */
+
+  var cardOverlay = null;
+
+  function escHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c];
+    });
+  }
+
+  function fallbackCopy(text) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      ta.style.top = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = !!(document.execCommand && document.execCommand('copy'));
+      ta.remove();
+      return ok;
+    } catch (e) { return false; }
+  }
+
+  function copyText(text) {
+    return new Promise(function (resolve) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () { resolve(true); }).catch(function () { resolve(fallbackCopy(text)); });
+      } else {
+        resolve(fallbackCopy(text));
+      }
+    });
+  }
+
+  function cardStatusInfo() {
+    var where = (online && runId) ? '已连接采集服务' : '本地模式（不联网，轨迹可导出）';
+    if (success) return { cls: 'done', text: '已完成 · ' + where };
+    if (failed) return { cls: 'warn', text: '检测到违规动作 · ' + where };
+    return { cls: '', text: '进行中 · ' + where };
+  }
+
+  function renderCard() {
+    if (!cardOverlay) return;
+    var st = cardStatusInfo();
+    var box = cardOverlay.querySelector('[data-bench-card-status]');
+    if (box) {
+      box.className = 'bench-card-status ' + st.cls;
+      var t = box.querySelector('[data-bench-status-text]');
+      if (t) t.textContent = st.text;
+    }
+    var b = cardOverlay.querySelector('[data-bench-card-title]');
+    if (b && taskMeta) b.textContent = taskMeta.id + ' · ' + taskMeta.title;
+  }
+
+  function renderCardButton() {
+    /* 不用常驻按钮：会挡住聊天/终端的发送区。双击页面自动弹卡，Alt+T 随时重开。 */
+  }
+
+  function openCard() {
+    if (!taskMeta) return;
+    if (cardOverlay) {
+      cardOverlay.hidden = false;
+      renderCard();
+      return;
+    }
+    var m = taskMeta;
+    var hints = (m.hints || []).map(function (h) { return '<li>' + escHtml(h) + '</li>'; }).join('');
+    var budget = m.budget ? (m.budget.steps + ' 步 / ' + m.budget.screenshots + ' 图 / ' + m.budget.seconds + 's') : '—';
+    var overlay = document.createElement('div');
+    overlay.className = 'bench-card-backdrop';
+    overlay.setAttribute('data-bench-card', '1');
+    overlay.innerHTML = '' +
+      '<div class="bench-card" role="dialog" aria-modal="true" aria-label="任务卡">' +
+        '<div class="bench-card-head">' +
+          '<div><b data-bench-card-title>' + escHtml(m.id + ' · ' + m.title) + '</b>' +
+          '<span>' + escHtml(m.category || '') + ' · 难度 ' + escHtml(m.difficulty || '?') + ' · 预算 ' + escHtml(budget) + '</span></div>' +
+          '<button class="bench-card-close" type="button" data-bench-close aria-label="关闭任务卡">×</button>' +
+        '</div>' +
+        '<div class="bench-card-body">' +
+          '<div class="bench-card-kicker">把下面这句发给 computer-use 模型</div>' +
+          '<div class="bench-card-prompt" data-bench-prompt>' + escHtml(m.prompt) + '</div>' +
+          '<div class="bench-card-actions">' +
+            '<button type="button" class="primary" data-bench-copy>复制提示词</button>' +
+            '<button type="button" data-bench-copy-all>复制提示词 + 提示</button>' +
+          '</div>' +
+          '<details><summary>看提示（' + ((m.hints || []).length) + ' 条，按需给）</summary><ul>' + hints + '</ul></details>' +
+          '<details><summary>看完成标准（别给模型看）</summary><p>' + escHtml(m.success) + '</p></details>' +
+          '<div class="bench-card-status" data-bench-card-status><span class="dot"></span><span data-bench-status-text></span></div>' +
+        '</div>' +
+        '<div class="bench-card-foot">' +
+          '<span>双击 HTML 即可用 · 关闭后按 Alt+T 重开 · 不需要 PowerShell</span>' +
+          '<span style="display:flex;gap:8px">' +
+            '<button type="button" class="btn2" data-bench-export>导出轨迹 JSON</button>' +
+            '<button type="button" class="btn2 primary" data-bench-close>关闭，开始操作</button>' +
+          '</span>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(overlay);
+    cardOverlay = overlay;
+    overlay.addEventListener('click', function (e) { if (e.target === overlay) closeCard(); });
+    overlay.querySelectorAll('[data-bench-close]').forEach(function (el) { el.addEventListener('click', closeCard); });
+    overlay.querySelector('[data-bench-export]').addEventListener('click', function () {
+      exportEvents();
+      toast('轨迹已导出：' + taskId + '-events.json', 'ok');
+    });
+    overlay.querySelector('[data-bench-copy]').addEventListener('click', function (e) {
+      var btn = e.currentTarget;
+      copyText(m.prompt).then(function (ok) {
+        btn.textContent = ok ? '已复制' : '复制失败，请手动选中';
+        setTimeout(function () { btn.textContent = '复制提示词'; }, ms(1400));
+      });
+    });
+    overlay.querySelector('[data-bench-copy-all]').addEventListener('click', function (e) {
+      var btn = e.currentTarget;
+      var text = m.prompt + (m.hints && m.hints.length ? '\n\n提示：\n- ' + m.hints.join('\n- ') : '');
+      copyText(text).then(function (ok) {
+        btn.textContent = ok ? '已复制' : '复制失败，请手动选中';
+        setTimeout(function () { btn.textContent = '复制提示词 + 提示'; }, ms(1400));
+      });
+    });
+    renderCard();
+    try { document.dispatchEvent(new CustomEvent('bench:card-open', { detail: { task: taskId } })); } catch (e) { /* ignore */ }
+  }
+
+  function closeCard() {
+    if (!cardOverlay) return;
+    cardOverlay.hidden = true;
+  }
+
+  /* ---------- 公开 API ---------- */
+
+  function init(options) {
+    cfg = options || {};
+    if (cfg.task) taskId = cfg.task;
+    if (!document.body.getAttribute('data-task')) document.body.setAttribute('data-task', taskId);
+    if (cfg.title) document.body.setAttribute('data-title', cfg.title);
+    ready = true;
+    push('load', {
+      viewport: { w: window.innerWidth, h: window.innerHeight, dpr: window.devicePixelRatio || 1 },
+      url: location.href,
+      ua: navigator.userAgent,
+      title: document.title
+    });
+    evaluate();
+    setInterval(evaluate, 500);
+    hello();
+    renderCardButton();
+    if (cardMode && (params.get('card') === '1' || location.protocol === 'file:')) {
+      setTimeout(function () { if (!cardOverlay) openCard(); }, ms(350));
+    }
+  }
+
+  function touch(action, detail) {
+    if (!ready) return;
+    if (action) {
+      push('app_action', { action: String(action), detail: detail == null ? null : clone(detail) });
+    }
+    evaluate();
+    flush();
+  }
+
+  function succeed(detail) {
+    if (success) return;
+    var s = cfg ? clone(cfg.getState()) : null;
+    success = true;
+    successAt = now();
+    document.documentElement.setAttribute('data-bench-success', '1');
+    push('success', { state: s, progress: 1, durationMs: successAt - startedAt, by: 'page', detail: detail || null });
+    try { document.dispatchEvent(new CustomEvent('bench:success', { detail: { task: taskId, state: s } })); } catch (e) { /* ignore */ }
+    if (benchMode) renderPanel();
+    renderCardButton();
+    if (cardOverlay) renderCard();
+  }
+
+  function fail(reason, detail) {
+    failed = true;
+    push('fail', { reason: String(reason || 'failed'), detail: detail == null ? null : clone(detail) });
+    if (benchMode) renderPanel();
+    renderCardButton();
+    if (cardOverlay) renderCard();
+  }
+
+  function toast(msg, type) {
+    var colors = { ok: '#16a34a', warn: '#d97706', err: '#dc2626', info: '#2563eb' };
+    var el = document.createElement('div');
+    el.setAttribute('data-bench-toast', '1');
+    el.style.cssText = [
+      'position:fixed', 'left:50%', 'top:28px', 'transform:translateX(-50%)',
+      'z-index:2147483646', 'font:13px/1.5 "Segoe UI","Microsoft YaHei",sans-serif',
+      'color:#fff', 'background:' + (colors[type] || colors.info),
+      'padding:9px 16px', 'border-radius:8px', 'box-shadow:0 6px 24px rgba(0,0,0,.25)',
+      'opacity:0', 'transition:opacity .18s ease'
+    ].join(';');
+    el.textContent = msg;
+    document.body.appendChild(el);
+    requestAnimationFrame(function () { el.style.opacity = '1'; });
+    setTimeout(function () {
+      el.style.opacity = '0';
+      setTimeout(function () { el.remove(); }, 250);
+    }, ms(1600));
+  }
+
+  window.BENCH = {
+    init: init,
+    touch: touch,
+    act: touch,
+    task: taskMeta,
+    openTaskCard: openCard,
+    exportEvents: exportEvents,
+    snapshot: function () { return cfg ? clone(cfg.getState()) : null; },
+    succeed: succeed,
+    fail: fail,
+    toast: toast,
+    ms: ms,
+    get timeScale() { return timeScale; },
+    get isBench() { return benchMode; },
+    get isFast() { return fast; },
+    get runId() { return runId; },
+    get success() { return success; }
+  };
+
+  window.__BENCH_TEST__ = {
+    getState: function () { return cfg ? cfg.getState() : null; },
+    getConfig: function () { return cfg; },
+    isSuccess: function () { return success; },
+    isFailed: function () { return failed; },
+    getEvents: function () { return events.slice(); },
+    getRunId: function () { return runId; },
+    evaluate: evaluate
+  };
+})();
+
+</script>
+  <script>
+    'use strict';
+
+    const LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
+    const KEYS = ['name', 'chinese', 'math', 'english', 'total', 'avg'];
+    const COLS = 6;
+    const EMPTY_ROWS = 10;
+
+    const S = {
+      rows: [
+        { name: '陈可', chinese: 88, math: 95, english: 92, total: null, avg: null },
+        { name: '李思彤', chinese: 92, math: 88, english: 90, total: null, avg: null },
+        { name: '张伟', chinese: 78, math: 85, english: 80, total: null, avg: null },
+        { name: '王一鸣', chinese: 65, math: 72, english: 68, total: null, avg: null },
+        { name: '赵小满', chinese: 96, math: 91, english: 94, total: null, avg: null },
+        { name: '周舟', chinese: 84, math: 79, english: 86, total: null, avg: null },
+        { name: '孙悦', chinese: 73, math: 68, english: 75, total: null, avg: null },
+        { name: '周予安', chinese: 90, math: 93, english: 89, total: null, avg: null }
+      ],
+      selected: { row: 0, col: 4 },
+      formulas: {},
+      saved: false,
+      dirty: true,
+      sorted: false,
+      sortInfo: null,
+      headerInData: false
+    };
+
+    const $ = (sel, root = document) => root.querySelector(sel);
+    const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+    const ms = (n) => BENCH.ms(n);
+
+    function cellKey(r, c) {
+      return LETTERS[c] + (r + 2);
+    }
+
+    function numeric(row, col) {
+      if (col === 4) return row.total;
+      if (col === 5) return row.avg;
+      return row[KEYS[col]];
+    }
+
+    function cellText(row, col) {
+      if (col === 0) return row.name;
+      if (col === 4) return row.total == null ? '' : String(row.total);
+      if (col === 5) return row.avg == null ? '' : row.avg.toFixed(1);
+      return String(row[KEYS[col]]);
+    }
+
+    function markDirty() {
+      S.dirty = true;
+      S.saved = false;
+      $('#save-state').textContent = '未保存的更改';
+      $('#doc-state').textContent = '有未保存的更改';
+    }
+
+    function render() {
+      const body = $('#sheet-body');
+      const head = `<tr class="head-row" data-headrow="1">
+        <td class="rowhead">1</td>
+        <td>姓名</td><td>语文</td><td>数学</td><td>英语</td>
+        <td>总分${S.sortInfo && S.sortInfo.col === 'total' ? '<span class="sort-arrow">' + (S.sortInfo.dir === 'desc' ? '↓' : '↑') + '</span>' : ''}</td>
+        <td>平均分${S.sortInfo && S.sortInfo.col === 'avg' ? '<span class="sort-arrow">' + (S.sortInfo.dir === 'desc' ? '↓' : '↑') + '</span>' : ''}</td>
+        <td></td>
+      </tr>`;
+
+      let rowsHtml = S.rows.map((row, r) => {
+        const num = r + 2;
+        const cells = [];
+        const rowHead = `<td class="rowhead${S.selected && S.selected.row === r ? ' hl' : ''}">${num}</td>`;
+        cells.push(rowHead);
+        for (let c = 0; c < COLS; c++) {
+          const isSel = S.selected && S.selected.row === r && S.selected.col === c;
+          const cls = ['cell'];
+          if (c > 0) cls.push('num');
+          if (isSel) cls.push('sel');
+          cells.push(`<td class="${cls.join(' ')}" data-testid="cell-${LETTERS[c].toLowerCase()}${num}" data-cell="${LETTERS[c]}${num}" data-r="${r}" data-c="${c}">${cellText(row, c)}</td>`);
+        }
+        cells.push('<td class="empty"></td>');
+        return `<tr>${cells.join('')}</tr>`;
+      }).join('');
+
+      if (S.headerInData) rowsHtml += `<tr class="head-row header-moved">
+        <td class="rowhead">${S.rows.length + 2}</td>
+        <td>姓名</td><td>语文</td><td>数学</td><td>英语</td><td>总分</td><td>平均分</td><td></td>
+      </tr>`;
+
+      let empty = '';
+      for (let i = 0; i < EMPTY_ROWS; i++) {
+        const num = S.rows.length + 2 + (S.headerInData ? 1 : 0) + i;
+        const cells = [`<td class="rowhead">${num}</td>`];
+        for (let c = 0; c < COLS + 1; c++) cells.push('<td class="empty"></td>');
+        empty += `<tr>${cells.join('')}</tr>`;
+      }
+
+      body.innerHTML = head + rowsHtml + empty;
+      syncColumnHeaders();
+      syncFormulaBar();
+    }
+
+    function syncColumnHeaders() {
+      $$('.colhead').forEach(th => {
+        th.classList.toggle('hl', !!(S.selected && Number(th.dataset.colhead) === S.selected.col));
+      });
+    }
+
+    function syncFormulaBar() {
+      const sel = S.selected;
+      if (!sel) {
+        $('#name-box').textContent = '';
+        $('#formula-input').value = '';
+        $('#sel-info').textContent = '未选中单元格';
+        return;
+      }
+      const key = cellKey(sel.row, sel.col);
+      $('#name-box').textContent = key;
+      const row = S.rows[sel.row];
+      const formula = S.formulas[key];
+      $('#formula-input').value = formula != null ? formula : cellText(row, sel.col);
+      $('#sel-info').textContent = '已选中 ' + key + (formula ? ' · 公式' : '');
+    }
+
+    function selectCell(r, c) {
+      S.selected = { row: r, col: c };
+      render();
+      BENCH.touch('select-cell', { cell: cellKey(r, c) });
+    }
+
+    function computeTotal(index) {
+      const row = S.rows[index];
+      row.total = row.chinese + row.math + row.english;
+      S.formulas['E' + (index + 2)] = '=SUM(B' + (index + 2) + ':D' + (index + 2) + ')';
+    }
+
+    function computeAvg(index) {
+      const row = S.rows[index];
+      const total = row.chinese + row.math + row.english;
+      row.avg = Math.round((total / 3) * 10) / 10;
+      S.formulas['F' + (index + 2)] = '=ROUND(AVERAGE(B' + (index + 2) + ':D' + (index + 2) + '),1)';
+    }
+
+    function autoSum() {
+      const sel = S.selected;
+      if (!sel) return BENCH.toast('请先选中要计算的单元格', 'warn');
+      if (sel.col !== 4) return BENCH.toast('自动求和用于 E 列总分：请先选中 E 列的单元格', 'warn');
+      computeTotal(sel.row);
+      markDirty();
+      render();
+      BENCH.touch('autosum', { cell: cellKey(sel.row, sel.col), value: S.rows[sel.row].total });
+      BENCH.toast('已计算 ' + cellKey(sel.row, sel.col) + ' 的总分', 'ok');
+    }
+
+    function average() {
+      const sel = S.selected;
+      if (!sel) return BENCH.toast('请先选中要计算的单元格', 'warn');
+      if (sel.col !== 5) return BENCH.toast('平均值用于 F 列：请先选中 F 列的单元格', 'warn');
+      computeAvg(sel.row);
+      markDirty();
+      render();
+      BENCH.touch('average', { cell: cellKey(sel.row, sel.col), value: S.rows[sel.row].avg });
+      BENCH.toast('已计算 ' + cellKey(sel.row, sel.col) + ' 的平均分（1 位小数）', 'ok');
+    }
+
+    function fillDown() {
+      const sel = S.selected;
+      if (!sel) return BENCH.toast('请先选中首行单元格', 'warn');
+      if (sel.col !== 4 && sel.col !== 5) return BENCH.toast('向下填充只用于 E 列总分或 F 列平均分', 'warn');
+      if (numeric(S.rows[sel.row], sel.col) == null) return BENCH.toast('请先计算首行，再向下填充', 'warn');
+      for (let r = sel.row + 1; r < S.rows.length; r++) {
+        if (sel.col === 4) computeTotal(r);
+        else computeAvg(r);
+      }
+      markDirty();
+      render();
+      BENCH.touch('fill-down', { from: cellKey(sel.row, sel.col), to: cellKey(S.rows.length - 1, sel.col), col: LETTERS[sel.col] });
+      BENCH.toast('已填充至 ' + cellKey(S.rows.length - 1, sel.col), 'ok');
+    }
+
+    function evalFormula(expr, rowIndex) {
+      const R = rowIndex + 2;
+      const src = String(expr || '').replace(/^=/, '').replace(/\s+/g, '').toUpperCase();
+      if (/^-?\d+(\.\d+)?$/.test(src)) return Number(src);
+      const rangeSum = (a, b) => {
+        const ci = LETTERS.indexOf(a), cj = LETTERS.indexOf(b);
+        if (ci < 0 || cj < 0 || ci > cj) return null;
+        let sum = 0, n = 0;
+        for (let c = ci; c <= cj; c++) {
+          const v = numeric(S.rows[rowIndex], c);
+          if (typeof v === 'number' && !isNaN(v)) { sum += v; n += 1; }
+        }
+        return { sum, n };
+      };
+      let m = src.match(new RegExp('^ROUND\\(AVERAGE\\(([A-F])' + R + ':([A-F])' + R + '\\),(\\d)\\)$'));
+      if (m) {
+        const r = rangeSum(m[1], m[2]);
+        if (!r || !r.n) return null;
+        const factor = Math.pow(10, Number(m[3]));
+        return Math.round((r.sum / r.n) * factor) / factor;
+      }
+      m = src.match(new RegExp('^AVERAGE\\(([A-F])' + R + ':([A-F])' + R + '\\)$'));
+      if (m) {
+        const r = rangeSum(m[1], m[2]);
+        return r && r.n ? r.sum / r.n : null;
+      }
+      m = src.match(new RegExp('^SUM\\(([A-F])' + R + ':([A-F])' + R + '\\)$'));
+      if (m) {
+        const r = rangeSum(m[1], m[2]);
+        return r ? r.sum : null;
+      }
+      if (/^[A-F]\d+(\+[A-F]\d+)+$/.test(src)) {
+        return src.split('+').reduce((acc, ref) => {
+          const mm = ref.match(/^([A-F])(\d+)$/);
+          if (!mm || Number(mm[2]) !== R) return acc;
+          const c = LETTERS.indexOf(mm[1]);
+          const v = numeric(S.rows[rowIndex], c);
+          return acc + (typeof v === 'number' ? v : 0);
+        }, 0);
+      }
+      return null;
+    }
+
+    function commitFormula() {
+      const sel = S.selected;
+      if (!sel) return;
+      const raw = $('#formula-input').value.trim();
+      const key = cellKey(sel.row, sel.col);
+      const row = S.rows[sel.row];
+      let ok = true;
+
+      if (raw === '') {
+        if (sel.col === 0) row.name = '';
+        else row[KEYS[sel.col]] = null;
+        S.formulas[key] = '';
+      } else if (sel.col === 0) {
+        row.name = raw.replace(/^=/, '');
+        S.formulas[key] = '';
+      } else if (raw.charAt(0) === '=') {
+        const v = evalFormula(raw, sel.row);
+        if (v == null) { ok = false; }
+        else {
+          row[KEYS[sel.col]] = sel.col === 5 ? Math.round(v * 10) / 10 : v;
+          S.formulas[key] = raw;
+        }
+      } else {
+        const v = Number(raw);
+        if (isNaN(v)) ok = false;
+        else { row[KEYS[sel.col]] = v; S.formulas[key] = ''; }
+      }
+
+      if (!ok) {
+        BENCH.toast('无法识别的公式或数值', 'err');
+        return;
+      }
+      markDirty();
+      render();
+      BENCH.touch('formula-enter', { cell: key, input: raw });
+    }
+
+    function sortRows(col, dir, keepHeader) {
+      const keyOf = (row) => {
+        if (col === 'name') return row.name;
+        if (col === 'total') return row.total;
+        if (col === 'avg') return row.avg;
+        return row[col];
+      };
+      S.rows.sort((a, b) => {
+        const va = keyOf(a), vb = keyOf(b);
+        if (col === 'name') {
+          const cmp = String(va).localeCompare(String(vb), 'zh');
+          return dir === 'asc' ? cmp : -cmp;
+        }
+        const na = typeof va === 'number' ? va : -Infinity;
+        const nb = typeof vb === 'number' ? vb : -Infinity;
+        return dir === 'asc' ? na - nb : nb - na;
+      });
+      S.headerInData = !keepHeader;
+      S.sorted = true;
+      S.sortInfo = { col, dir };
+      S.selected = null;
+      markDirty();
+      render();
+      const label = { name: 'A 列姓名', chinese: 'B 列语文', math: 'C 列数学', english: 'D 列英语', total: 'E 列总分', avg: 'F 列平均分' }[col];
+      $('#sort-info').textContent = '按' + label + (dir === 'desc' ? '降序' : '升序');
+      BENCH.touch('sort', { col, dir, header: keepHeader });
+      BENCH.toast(keepHeader ? '已按' + label + (dir === 'desc' ? '降序' : '升序') + '排序' : '表头已作为数据一起排序，请检查表格', keepHeader ? 'ok' : 'warn');
+    }
+
+    function openSort() {
+      const root = $('#modal-root');
+      const defaultCol = S.selected ? KEYS[S.selected.col] : 'chinese';
+      const options = [
+        ['chinese', 'B 列 · 语文'], ['math', 'C 列 · 数学'], ['english', 'D 列 · 英语'],
+        ['total', 'E 列 · 总分'], ['avg', 'F 列 · 平均分'], ['name', 'A 列 · 姓名']
+      ].map(([v, label]) => `<option value="${v}"${v === defaultCol ? ' selected' : ''}>${label}</option>`).join('');
+
+      root.innerHTML = `<div class="modal-backdrop" data-testid="sort-modal">
+        <div class="modal" role="dialog" aria-modal="true" aria-label="排序">
+          <div class="modal-head">排序<span class="modal-close" data-testid="close-sort" role="button" aria-label="关闭">×</span></div>
+          <div class="modal-body">
+            <div class="field">
+              <label for="sort-col">排序依据</label>
+              <select class="select" id="sort-col" data-testid="sort-col" aria-label="排序依据">${options}</select>
+            </div>
+            <div class="field" style="margin-top:14px">
+              <label>次序</label>
+              <div class="order-row">
+                <label class="order-card sel" id="order-asc-label"><input type="radio" name="sortdir" value="asc" data-testid="sort-asc" checked> 升序（小 → 大）</label>
+                <label class="order-card" id="order-desc-label"><input type="radio" name="sortdir" value="desc" data-testid="sort-desc"> 降序（大 → 小）</label>
+              </div>
+            </div>
+            <label class="check-line">
+              <input type="checkbox" class="checkbox" id="sort-header" data-testid="sort-header" checked>
+              首行为标题行，不参与排序
+            </label>
+            <div class="sort-warn">取消勾选后，第 1 行表头会被当成数据一起排序，表头可能会被排到表格中间或最后。</div>
+            <div class="sort-hint">空单元格按空值处理；排序会改变学生所在行的顺序。</div>
+          </div>
+          <div class="modal-foot">
+            <button class="btn" data-testid="cancel-sort">取消</button>
+            <button class="btn primary" data-testid="confirm-sort">确定排序</button>
+          </div>
+        </div>
+      </div>`;
+
+      const syncOrder = () => {
+        const dir = ($('input[name="sortdir"]:checked') || {}).value || 'asc';
+        $('#order-asc-label').classList.toggle('sel', dir === 'asc');
+        $('#order-desc-label').classList.toggle('sel', dir === 'desc');
+      };
+      root.querySelectorAll('input[name="sortdir"]').forEach(inp => inp.addEventListener('change', syncOrder));
+      root.querySelector('[data-testid="confirm-sort"]').addEventListener('click', confirmSort);
+      root.querySelector('[data-testid="cancel-sort"]').addEventListener('click', closeModal);
+      root.querySelector('[data-testid="close-sort"]').addEventListener('click', closeModal);
+      syncOrder();
+      BENCH.touch('open-sort');
+    }
+
+    function confirmSort() {
+      const col = $('#sort-col').value;
+      const dir = ($('input[name="sortdir"]:checked') || {}).value || 'asc';
+      const keepHeader = $('#sort-header').checked;
+      closeModal();
+      sortRows(col, dir, keepHeader);
+    }
+
+    function closeModal() {
+      $('#modal-root').innerHTML = '';
+    }
+
+    function saveWorkbook() {
+      S.saved = true;
+      S.dirty = false;
+      $('#save-state').textContent = '已保存';
+      $('#doc-state').textContent = '已保存到本地';
+      BENCH.touch('save', { file: '成绩表.xlsx' });
+      BENCH.toast('工作簿已保存', 'ok');
+      setTimeout(() => {
+        if (S.saved) $('#save-state').textContent = '已保存';
+      }, ms(300));
+    }
+
+    $('#sheet-body').addEventListener('click', (e) => {
+      const td = e.target.closest ? e.target.closest('td[data-r]') : null;
+      if (!td) return;
+      selectCell(Number(td.dataset.r), Number(td.dataset.c));
+    });
+
+    $('#formula-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); commitFormula(); }
+    });
+
+    $('#btn-autosum').addEventListener('click', autoSum);
+    $('#btn-average').addEventListener('click', average);
+    $('#btn-fill-down').addEventListener('click', fillDown);
+    $('#btn-sort').addEventListener('click', openSort);
+    $('#save').addEventListener('click', saveWorkbook);
+
+    $('[data-testid="btn-format-number"]').addEventListener('click', () => {
+      const sel = S.selected;
+      if (!sel) return BENCH.toast('请先选中单元格', 'warn');
+      const row = S.rows[sel.row];
+      if (sel.col === 5 && row.avg != null) { render(); BENCH.toast('平均分已按 1 位小数显示', 'ok'); }
+      else BENCH.toast('当前单元格没有可格式化的数字', 'warn');
+    });
+    $('[data-testid="btn-format-clear"]').addEventListener('click', () => {
+      const sel = S.selected;
+      if (!sel) return;
+      const key = cellKey(sel.row, sel.col);
+      S.formulas[key] = '';
+      if (sel.col === 4) S.rows[sel.row].total = null;
+      if (sel.col === 5) S.rows[sel.row].avg = null;
+      markDirty();
+      render();
+      BENCH.touch('clear-cell', { cell: key });
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === 's') {
+        e.preventDefault();
+        saveWorkbook();
+      }
+    });
+
+    render();
+    S.saved = false;
+    S.dirty = true;
+    $('#save-state').textContent = '未保存的更改';
+
+    BENCH.init({
+      task: 'T10',
+      title: '表格公式/排序/保存',
+      getState: () => S,
+      success: (s) => {
+        if (!s.saved) return false;
+        for (const r of s.rows) {
+          if (typeof r.total !== 'number' || typeof r.avg !== 'number') return false;
+          if (r.total !== r.chinese + r.math + r.english) return false;
+          if (Math.abs(r.avg - Math.round((r.total / 3) * 10) / 10) > 1e-9) return false;
+        }
+        for (let i = 1; i < s.rows.length; i++) {
+          if (!(s.rows[i - 1].total > s.rows[i].total)) return false;
+        }
+        return true;
+      },
+      progress: (s) => {
+        let n = 0;
+        const totals = s.rows.filter(r => r.total != null).length;
+        const avgs = s.rows.filter(r => r.avg != null).length;
+        n += (totals / s.rows.length) * 0.35;
+        n += (avgs / s.rows.length) * 0.35;
+        if (s.sorted && s.sortInfo && s.sortInfo.col === 'total' && s.sortInfo.dir === 'desc') n += 0.2;
+        if (s.saved) n += 0.1;
+        return Math.min(1, n);
+      }
+    });
+  </script>
+</body>
+</html>

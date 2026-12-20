@@ -1,0 +1,194 @@
+[
+  {
+    "kind": "pitfall",
+    "scope": "desktop",
+    "text": "PS 5.1 执行 .ps1 必须带 UTF-8 BOM，脚本源码保持 ASCII；Unicode 路径通过命令行参数传入，不要写进脚本字面量。",
+    "tags": [
+      "powershell",
+      "encoding",
+      "bom"
+    ],
+    "source": "observation",
+    "confidence": 0.95
+  },
+  {
+    "kind": "pitfall",
+    "scope": "desktop",
+    "text": "在 shell 子进程里 SendInput/SetCursorPos 可能被静默拦截（不报错也不移动）；注入后必须用光标回读或窗口状态判定是否真的生效。",
+    "tags": [
+      "input",
+      "sendinput",
+      "verification"
+    ],
+    "source": "observation",
+    "confidence": 0.9
+  },
+  {
+    "kind": "pitfall",
+    "scope": "desktop",
+    "text": "Windows OCR 会把「张三」读成「张二」、把「example.com」读成「example.cam」；断言文字时不要依赖这类易混样本。",
+    "tags": [
+      "ocr",
+      "windows",
+      "accuracy"
+    ],
+    "source": "observation",
+    "confidence": 0.95
+  },
+  {
+    "kind": "misconception",
+    "scope": "desktop",
+    "text": "以为 DSH 工具的 output.schema 可以写成 {type:'json'}；实际真宿主只接受标准 JSON Schema。",
+    "wrong": "output.schema 可以写 {type:'json'}，宿主会自己理解。",
+    "right": "output.schema 必须是标准 JSON Schema（或 {} 表示任意 JSON），否则真宿主拒绝注册工具。",
+    "tags": [
+      "dsh",
+      "tools",
+      "schema"
+    ],
+    "source": "observation",
+    "confidence": 0.95
+  },
+  {
+    "kind": "procedure",
+    "scope": "desktop",
+    "text": "剪贴板遇到图片、HTML 等非文本格式时不要清空，直接退回逐字输入。",
+    "trigger": "粘贴前检测到剪贴板含非文本格式",
+    "tags": [
+      "clipboard",
+      "input",
+      "fallback"
+    ],
+    "source": "observation",
+    "confidence": 0.9
+  },
+  {
+    "kind": "pitfall",
+    "scope": "desktop",
+    "text": "锚点跨尺度不稳：模板与画面尺度差约 10% 时相似度会掉到 0.37–0.86；换 DPI 或缩放后要按新尺度重新截图裁模板。",
+    "tags": [
+      "anchor",
+      "scale",
+      "dpi"
+    ],
+    "source": "observation",
+    "confidence": 0.9
+  },
+  {
+    "kind": "pitfall",
+    "scope": "desktop",
+    "text": "fixture 窗口（fixtures/fixture_app.py）5 分钟会自动关闭；长测试中途要重新拉起并等待窗口出现。",
+    "tags": [
+      "fixture",
+      "testing",
+      "timeout"
+    ],
+    "source": "observation",
+    "confidence": 0.9
+  },
+  {
+    "kind": "pitfall",
+    "scope": "desktop",
+    "text": "GUI 自动化测试时先确认前台窗口是自己的 fixture，不要假设截图一定来自目标窗口。",
+    "tags": [
+      "testing",
+      "focus",
+      "gui"
+    ],
+    "source": "observation",
+    "confidence": 0.9
+  },
+  {
+    "kind": "pitfall",
+    "scope": "desktop",
+    "text": "任务栏/桌面外壳的点击例外必须同时满足外壳窗口类且进程是 explorer；其它进程伪装同类窗口应被拒绝。",
+    "tags": [
+      "guard",
+      "shell",
+      "explorer"
+    ],
+    "source": "observation",
+    "confidence": 0.95
+  },
+  {
+    "kind": "pitfall",
+    "scope": "desktop",
+    "text": "裸 `win` tap 会被护栏以 bare_modifier 拒绝；组合键要写完整（如 win+r），不要只按修饰键。",
+    "tags": [
+      "guard",
+      "hotkey",
+      "bare_modifier"
+    ],
+    "source": "observation",
+    "confidence": 0.95
+  },
+  {
+    "kind": "pitfall",
+    "scope": "desktop",
+    "text": "`menu+f4` 别名会被归一成 alt+f4 并拒绝；不要用别名尝试绕过热键黑名单。",
+    "tags": [
+      "guard",
+      "hotkey",
+      "alias"
+    ],
+    "source": "observation",
+    "confidence": 0.95
+  },
+  {
+    "kind": "pitfall",
+    "scope": "desktop",
+    "text": "截图默认降采样到 1280 宽，但 OCR、控件与点击坐标仍用屏幕物理像素；缩放只用于看图，不要拿图片坐标直接点击。",
+    "tags": [
+      "screenshot",
+      "scale",
+      "coordinates"
+    ],
+    "source": "observation",
+    "confidence": 0.95
+  },
+  {
+    "kind": "pitfall",
+    "scope": "desktop",
+    "text": "点动作的 changed 用整窗前后帧加行列投影判定；只比 200×200 局部会漏掉状态栏变化，产生假阴性。",
+    "tags": [
+      "act",
+      "changed",
+      "vis"
+    ],
+    "source": "observation",
+    "confidence": 0.9
+  },
+  {
+    "kind": "preference",
+    "scope": "global",
+    "text": "回答尽量简洁：先给结论，再给关键依据。",
+    "tags": [
+      "style",
+      "concision"
+    ],
+    "source": "user",
+    "confidence": 1.0
+  },
+  {
+    "kind": "preference",
+    "scope": "global",
+    "text": "界面优先用中文；代码、命令和专有名词保留原文。",
+    "tags": [
+      "language",
+      "ui"
+    ],
+    "source": "user",
+    "confidence": 1.0
+  },
+  {
+    "kind": "profile",
+    "scope": "global",
+    "text": "用户偏好深色主题的编辑器与终端。",
+    "tags": [
+      "ui",
+      "theme"
+    ],
+    "source": "user",
+    "confidence": 1.0
+  }
+]
