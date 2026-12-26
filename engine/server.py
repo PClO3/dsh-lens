@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dsh-cu-lens 引擎入口（PROTOCOL §A / §B ``server.py``）。
+"""dsh-lens 引擎入口（PROTOCOL §A / §B ``server.py``）。
 
 常驻进程：stdin/stdout 每行一个 JSON 请求/响应（UTF-8、无 BOM）。
 stdout 只写协议 JSON；日志一律 stderr。
@@ -36,13 +36,15 @@ from PIL import Image, ImageChops, ImageStat  # noqa: E402
 import audit as audit_mod  # noqa: E402
 import capture  # noqa: E402
 import ocr_client  # noqa: E402
+import ocr_client as ocr_client_mod  # noqa: E402  # _analyze_capture 形参名 ocr_client 遮蔽模块名时备用
 import paths  # noqa: E402
 import win32  # noqa: E402
 
-VERSION = "1.6.0"
+VERSION = "1.14.0"
 ERROR_CODES = {
     "bad_args", "not_found", "guard_blocked", "foreground_required",
     "input_blocked", "ocr_unavailable", "engine_error", "timeout", "unsupported",
+    "user_paused",
     # 语音（audio.py / asr.py）
     "asr_no_key", "asr_network", "asr_bad_response", "asr_partial", "audio_format", "audio_no_device",
     "audio_too_large", "audio_too_long", "budget_exceeded",
@@ -54,8 +56,12 @@ LAZY_MODULES = {
     "memory": "memory",
     "vis": "vis",
     "hear": "audio",
+    "overlay": "overlay",
 }
-CAPABILITIES = ["see", "act", "wait", "probe", "vis", "memory", "hear"]
+CAPABILITIES = ["see", "act", "wait", "probe", "vis", "memory", "hear",
+                "overlay", "control", "live"]
+
+_OUT_LOCK = threading.Lock()
 
 # 画面稳定阈值（灰度 32x18 缩略图平均差 / 255）
 STABLE_THRESHOLD = 0.002
@@ -301,6 +307,20 @@ class Ctx:
         # 热缓存（见 hotcache.py）与后台分析专用 OCR 进程；只在 main() 里启动。
         self.hot = None
         self.hot_ocr = None
+        # 类 Skydive（v1.10.0）：活帧缓冲 / 接管检测 / 屏上叠加层；main() 或 lazy 初始化。
+        self.live = None
+        self.takeover = None
+        self.overlay = None
+        # 动作后同轮回帧用：op_see 的绑定入口（main() 里设）。
+        self.see_fn = None
+        # 引擎主动事件（如 overlay 停止按钮点击）→ stdout 协议行；main() 里设。
+        self.emit_event = None
+        self.speed = "default"
+        try:
+            import speed as _speed_mod
+            self.speed = _speed_mod.resolve()
+        except Exception:
+            self.speed = "default"
 
         self.input = None
         self.input_info = win32.probe_input()
@@ -355,6 +375,19 @@ class Ctx:
 
     # ---------------------------------------------------------------- 收尾
     def close(self) -> None:
+        for attr in ("overlay", "takeover", "live"):
+            obj = getattr(self, attr, None)
+            if obj is None:
+                continue
+            try:
+                if attr == "overlay":
+                    obj.close()
+                elif attr == "takeover":
+                    obj.stop()
+                else:
+                    obj.stop()
+            except Exception:
+                pass
         hot = getattr(self, "hot", None)
         if hot is not None:
             try:
@@ -450,9 +483,48 @@ def op_hello(ctx: Ctx) -> dict:
         "input": input_payload,
         "guard": guard_payload,
         "capabilities": list(CAPABILITIES),
+        "speed": getattr(ctx, "speed", "default"),
+        "live": bool(getattr(ctx, "live", None) is not None and getattr(ctx.live, "enabled", False)),
+        "overlay": bool(getattr(ctx, "overlay", None) is not None),
+        "takeover": bool(getattr(ctx, "takeover", None) is not None and getattr(ctx.takeover, "enabled", True)),
         "plugins": {"plugin_root": str(ctx.plugin_root) if ctx.plugin_root else None},
         "notes": _dedupe_notes(notes),
         "timings": {"total_ms": _ms_since(started)},
+    }
+
+
+# ---------------------------------------------------------------------------
+# control（状态快照 / 恢复）
+# ---------------------------------------------------------------------------
+
+
+def op_control(ctx: Ctx, args: dict) -> dict:
+    action = str(args.get("action") or "status").strip().lower()
+    if action not in ("status", "resume"):
+        raise EngineError("bad_args", "control.action 只能是 status / resume（收到 %r）" % action)
+    if action == "resume":
+        tk = getattr(ctx, "takeover", None)
+        if tk is not None:
+            try:
+                tk.resume()
+            except Exception:
+                pass
+    speed_mod = None
+    try:
+        speed_mod = importlib.import_module("speed")
+    except Exception:
+        speed_mod = None
+    live = getattr(ctx, "live", None)
+    overlay = getattr(ctx, "overlay", None)
+    takeover = getattr(ctx, "takeover", None)
+    return {
+        "ok": True,
+        "action": action,
+        "speed": speed_mod.resolve() if speed_mod is not None else getattr(ctx, "speed", "default"),
+        "speed_profiles": speed_mod.all_profiles() if speed_mod is not None else {},
+        "live": live.stats() if live is not None else {"enabled": False},
+        "overlay": overlay.status() if overlay is not None else {"count": 0, "window_available": False},
+        "takeover": takeover.status() if takeover is not None else {"enabled": False, "paused": False},
     }
 
 
@@ -844,73 +916,47 @@ def _analyze_capture(ctx: Ctx, raw_image: Image.Image, meta: dict, params: dict,
             cv_thread = threading.Thread(target=_cv_detect, name="cu-lens-cv-detect", daemon=True)
             cv_thread.start()
 
-    # 3) OCR：写临时 BMP（无损、编码比 PNG 快；OCR 端 BitmapDecoder 直接读），结束即删。
+    # 3) OCR：统一走 recognize_image（原尺寸 BMP 直送、失败自动换 PNG 一次，max_dimension 超限由
+    # PowerShell 原生缩放；调用方显式传 max_width 才预缩并还原坐标），临时文件由 helper 保证删除。
     ocr_lines: list = []
     ocr_payload = {"ok": False, "engine_lang": getattr(ocr_client, "engine_lang", "") or "",
                    "lines": 0, "ms": 0}
     ocr_started = time.perf_counter()
     if want_ocr:
-        temp_created: Path | None = None
-        ocr_input: Path | None = None
         try:
-            fd, name = tempfile.mkstemp(prefix="cu-lens-ocr-", suffix=".bmp", dir=str(work_tmp))
-            os.close(fd)
-            temp_created = Path(name)
-            raw_image.save(str(temp_created), format="BMP")
-            ocr_input = temp_created
-        except Exception:
-            if temp_created is not None:
-                try:
-                    temp_created.unlink()
-                except OSError:
-                    pass
-                temp_created = None
-            # BMP 写失败：等原图 PNG 落盘后直接用原图做 OCR 输入（最稳的兜底）。
-            raw_thread.join(timeout=8.0)
-            if raw_path.is_file() and not raw_err:
-                ocr_input = raw_path
-        if ocr_input is None:
-            message = "无法生成 OCR 输入图"
-            notes.append("OCR 不可用：%s（文本清单缺失）" % message)
-            ocr_payload = {"ok": False, "engine_lang": getattr(ocr_client, "engine_lang", "") or "",
-                           "lines": 0, "ms": _ms_since(ocr_started), "error": message}
-        else:
-            try:
-                result = ocr_client.recognize(str(ocr_input), lang=ocr_lang or None)
-                ocr_ms = _ms_since(ocr_started)
-                if not isinstance(result, dict):
-                    result = {"ok": False, "error": "OCR 返回异常"}
-                if result.get("ok"):
-                    raw_lines = result.get("lines")
-                    ocr_lines = raw_lines if isinstance(raw_lines, list) else []
-                    ocr_payload = {
-                        "ok": True,
-                        "engine_lang": result.get("engine_lang") or "",
-                        "lines": len(ocr_lines),
-                        "ms": int(result.get("ms") or 0),
-                    }
-                else:
-                    message = str(result.get("error") or "未知原因")
-                    notes.append("OCR 不可用：%s（文本清单缺失）" % message)
-                    ocr_payload = {
-                        "ok": False,
-                        "engine_lang": getattr(ocr_client, "engine_lang", "") or "",
-                        "lines": 0,
-                        "ms": ocr_ms,
-                        "error": message,
-                    }
-            except Exception as exc:
-                notes.append("OCR 不可用：%s（文本清单缺失）" % exc)
+            result = ocr_client_mod.recognize_image(
+                ocr_client, raw_image, lang=ocr_lang or None,
+                tmp_dir=str(work_tmp), prefix="cu-lens-ocr-",
+            )
+            ocr_ms = _ms_since(ocr_started)
+            if isinstance(result, (list, tuple)):
+                result = {"ok": True, "lines": list(result)}
+            if isinstance(result, dict) and result.get("ok"):
+                raw_lines = result.get("lines")
+                ocr_lines = raw_lines if isinstance(raw_lines, list) else []
                 ocr_payload = {
-                    "ok": False, "engine_lang": getattr(ocr_client, "engine_lang", "") or "",
-                    "lines": 0, "ms": _ms_since(ocr_started), "error": str(exc),
+                    "ok": True,
+                    "engine_lang": result.get("engine_lang") or "",
+                    "lines": len(ocr_lines),
+                    "ms": int(result.get("ms") or ocr_ms),
                 }
-            finally:
-                if temp_created is not None:
-                    try:
-                        temp_created.unlink()
-                    except OSError:
-                        pass
+            else:
+                message = (str(result.get("error") or result.get("message") or "未知原因")
+                           if isinstance(result, dict) else "OCR 返回异常")
+                notes.append("OCR 不可用：%s（文本清单缺失）" % message)
+                ocr_payload = {
+                    "ok": False,
+                    "engine_lang": getattr(ocr_client, "engine_lang", "") or "",
+                    "lines": 0,
+                    "ms": ocr_ms,
+                    "error": message,
+                }
+        except Exception as exc:
+            notes.append("OCR 不可用：%s（文本清单缺失）" % exc)
+            ocr_payload = {
+                "ok": False, "engine_lang": getattr(ocr_client, "engine_lang", "") or "",
+                "lines": 0, "ms": _ms_since(ocr_started), "error": str(exc),
+            }
     else:
         notes.append("ocr=false，跳过文本识别")
         ocr_payload = {"ok": False, "skipped": True,
@@ -1098,6 +1144,8 @@ def _analyze_capture(ctx: Ctx, raw_image: Image.Image, meta: dict, params: dict,
         "height": int(planned_h),
         "bytes": int(image_bytes),
     }
+    # 全量 OCR 文本（不受 max_texts 视图截断影响）供 last_shot / find 检索；由调用方 pop 后转存。
+    all_texts = _fallback_texts(ocr_lines, cap, 10000, []) if ocr_payload.get("ok") else []
     return {
         "shot": int(shot or 0),
         "image": image_payload,
@@ -1111,12 +1159,44 @@ def _analyze_capture(ctx: Ctx, raw_image: Image.Image, meta: dict, params: dict,
         "window": window,
         "controls": controls,
         "texts": texts,
+        "_all_texts": all_texts,
         "marks": marks,
         "anchors": list(anchors) if anchors else [],
         "ocr": ocr_payload,
         "timings": timings,
         "notes": notes,
     }
+
+
+class _LiveGrabView:
+    """活帧缓冲里的帧伪装成 GrabResult，供 op_see 的既有分析管线直接使用。"""
+
+    def __init__(self, frame):
+        self.image = frame["image"].copy()
+        self.screen_rect = dict(frame["screen_rect"])
+        self.window = frame.get("window")
+        self.screen = frame.get("screen")
+        self.target = "foreground"
+        self.notes = []
+        self.grabbed_at = frame.get("wall") or time.time()
+        self.raw_bytes = None
+
+
+def _see_grab(ctx: Ctx, target: str, window, region, include_chrome: bool,
+              settle_ms: int, notes: list[str]):
+    """默认前台窗口 + 无特殊参数时优先用活帧缓冲（回执带 frame_age_ms）。"""
+    if (settle_ms <= 0 and target == "foreground" and window is None
+            and region is None and not include_chrome):
+        live = getattr(ctx, "live", None)
+        if live is not None and getattr(live, "enabled", False):
+            try:
+                frame = live.latest(max_age_ms=350)
+            except Exception:
+                frame = None
+            if frame is not None and frame.get("image") is not None:
+                age_ms = int(round((time.time() - float(frame.get("wall") or time.time())) * 1000.0))
+                return _LiveGrabView(frame), max(0, age_ms)
+    return _stable_grab(ctx, target, window, region, include_chrome, settle_ms, notes), None
 
 
 def op_see(ctx: Ctx, args: dict, _capture_out=None) -> dict:
@@ -1137,8 +1217,9 @@ def op_see(ctx: Ctx, args: dict, _capture_out=None) -> dict:
 
     # 1) 截图
     capture_started = time.perf_counter()
+    frame_age_ms = None
     try:
-        grab = _stable_grab(ctx, target, window, region, include_chrome, settle_ms, notes)
+        grab, frame_age_ms = _see_grab(ctx, target, window, region, include_chrome, settle_ms, notes)
     except capture.CaptureError as exc:
         raise EngineError(exc.code, exc.message, exc.detail)
     capture_ms = _ms_since(capture_started)
@@ -1170,6 +1251,12 @@ def op_see(ctx: Ctx, args: dict, _capture_out=None) -> dict:
         capture_ms=capture_ms, anchors_ms=anchors_ms, total_ms=None, notes=notes,
     )
     payload["timings"]["total_ms"] = _ms_since(total_start)
+    if frame_age_ms is not None:
+        payload["frame_age_ms"] = int(frame_age_ms)
+
+    all_texts = payload.pop("_all_texts", None)
+    if not isinstance(all_texts, list) or not all_texts:
+        all_texts = list(payload.get("texts") or [])
 
     scale_out = payload["scale"]
     downsampled = payload["downsampled"]
@@ -1199,6 +1286,8 @@ def op_see(ctx: Ctx, args: dict, _capture_out=None) -> dict:
         "raw_size": {"width": raw_w, "height": raw_h},
         "image": dict(image_payload),
         "texts": texts,
+        "all_texts": all_texts,
+        "texts_truncated": len(all_texts) > len(texts),
         "controls": controls,
         "marks": marks,
         "ocr": {"ok": ocr_payload.get("ok"), "engine_lang": ocr_payload.get("engine_lang"),
@@ -1256,6 +1345,262 @@ def op_see(ctx: Ctx, args: dict, _capture_out=None) -> dict:
         _capture_out["raw_image"] = raw_image
         _capture_out["grab"] = grab
     return payload
+
+
+# ---------------------------------------------------------------------------
+# 统一分析 + 视图投影（v1.14.0 提速）
+#
+# 问题背景：v1.12 把展示条数/图片宽度（截图 800·10/10、post 640·5/5）直接传进引擎，
+# 既截断了图上徽章数和 last_shot 文本池（导致 find 漏检、模型只能猜像素），又让热缓存
+# profile_key 在「post 一档、screenshot 一档」之间每次来回切换，永远命中不了、反复冷 OCR。
+#
+# 这里不动 hotcache.py 的键契约，只在 server 层把参数分两类：
+#   - 分析规格固定一档：max_width=1024、max_texts=250、max_controls=24（全量进缓存与 last_shot）；
+#   - max_width / max_texts / max_controls 只是「本次返回给调用方的视图」：命中缓存后直接切片，
+#     要求不同宽度时用缓存原图 + 编号重画展示图（几十毫秒，不重跑 OCR/CV），绝不改缓存源文件。
+# ---------------------------------------------------------------------------
+
+CANONICAL_VIEW_WIDTH = 1024
+CANONICAL_MAX_TEXTS = 250
+CANONICAL_MAX_CONTROLS = 24
+
+
+def _canon_see_args(args: dict) -> dict:
+    """缓存分析档（只含影响像素/分析结果的参数，保证 screenshot 与 act post 同键）。
+
+    marks 默认 True（与 JS screenshot/act post 一致），ocr 默认 True；
+    settle_ms 只影响冷抓帧前的稳定等待、不影响缓存内容，故键里固定为 0，
+    冷跑时由 op_see_smart 把调用方 settle_ms 传给 _cold_see。
+    """
+    out = dict(args or {})
+    out.pop("anchors", None)
+    out["max_width"] = CANONICAL_VIEW_WIDTH
+    out["max_texts"] = CANONICAL_MAX_TEXTS
+    out["max_controls"] = CANONICAL_MAX_CONTROLS
+    out["marks"] = bool(out.get("marks", True))
+    out["ocr"] = bool(out.get("ocr", True))
+    out["settle_ms"] = 0
+    return out
+
+
+def _retag_controls_scale(controls: list, marks: list, cap: dict, scale: float,
+                          img_w: int, img_h: int) -> tuple[list, list]:
+    new_controls = []
+    for c in controls or []:
+        if not isinstance(c, dict):
+            continue
+        item = dict(c)
+        try:
+            cx = float(c.get("cx") if c.get("cx") is not None else (c.get("x", 0) + c.get("w", 0) / 2.0))
+            cy = float(c.get("cy") if c.get("cy") is not None else (c.get("y", 0) + c.get("h", 0) / 2.0))
+            ix = int(round((cx - cap.get("x", 0)) * scale))
+            iy = int(round((cy - cap.get("y", 0)) * scale))
+            item["ix"] = max(0, min(max(0, img_w - 1), ix))
+            item["iy"] = max(0, min(max(0, img_h - 1), iy))
+        except Exception:
+            pass
+        new_controls.append(item)
+    new_marks = []
+    for m in marks or []:
+        if not isinstance(m, dict):
+            continue
+        item = dict(m)
+        try:
+            cx = float(m.get("cx") if m.get("cx") is not None else item.get("x", 0))
+            cy = float(m.get("cy") if m.get("cy") is not None else item.get("y", 0))
+            ix = int(round((cx - cap.get("x", 0)) * scale))
+            iy = int(round((cy - cap.get("y", 0)) * scale))
+            item["ix"] = max(0, min(max(0, img_w - 1), ix))
+            item["iy"] = max(0, min(max(0, img_h - 1), iy))
+        except Exception:
+            pass
+        new_marks.append(item)
+    return new_controls, new_marks
+
+
+def _rerender_display_at_width(ctx: Ctx, out: dict, req_w: int, cap: dict) -> bool:
+    """把当前 shot 的展示图按 req_w 重画（0=原宽），同步更新 out 与 last_shot 的比例/ixiy。
+
+    注意：热命中时 out["image"]["path"] 是指向缓存条目 display.png 的硬链接，
+    必须先 unlink 再写新文件，绝不能原地覆盖（否则会改掉缓存条目自己的图）。
+    """
+    last = getattr(ctx, "last_shot", None)
+    if not isinstance(last, dict):
+        return False
+    raw_path = Path(str(last.get("raw_path") or ""))
+    image_info = out.get("image") if isinstance(out.get("image"), dict) else {}
+    disp_path = Path(str(image_info.get("path") or ""))
+    if not raw_path.is_file() or not str(disp_path):
+        return False
+    raw_img = Image.open(str(raw_path)).convert("RGB")
+    try:
+        raw_w, raw_h = int(raw_img.size[0]), int(raw_img.size[1])
+        if raw_w <= 0 or raw_h <= 0:
+            return False
+        tw = raw_w if req_w <= 0 else min(raw_w, int(req_w))
+        th = max(1, int(round(raw_h * float(tw) / float(raw_w))))
+
+        try:
+            if disp_path.exists():
+                disp_path.unlink()
+        except OSError:
+            pass
+        disp_path.parent.mkdir(parents=True, exist_ok=True)
+
+        full_controls = list(last.get("controls") or [])
+        full_marks = list(last.get("marks") or [])
+        use_marks = bool(full_controls) and bool(full_marks)
+        rendered = None
+        if use_marks:
+            annotate_mod = _try_import("annotate")
+            if annotate_mod is not None and callable(getattr(annotate_mod, "render", None)):
+                image_controls = [
+                    {"id": c.get("id"), "x": float(c.get("x") or 0) - cap.get("x", 0),
+                     "y": float(c.get("y") or 0) - cap.get("y", 0),
+                     "w": c.get("w") or 0, "h": c.get("h") or 0}
+                    for c in full_controls if isinstance(c, dict)
+                ]
+                try:
+                    rendered = annotate_mod.render(
+                        str(raw_path), image_controls, str(disp_path), tw,
+                        src_image=raw_img,
+                    )
+                except Exception:
+                    rendered = None
+        if not (isinstance(rendered, dict) and disp_path.is_file()):
+            from PIL import Image as _PILImage
+            resample = getattr(_PILImage, "Resampling", _PILImage).LANCZOS
+            out_img = raw_img if (tw == raw_w and th == raw_h) else raw_img.resize((tw, th), resample)
+            out_img.save(str(disp_path), format="PNG", compress_level=1)
+            if out_img is not raw_img:
+                out_img.close()
+
+        with Image.open(str(disp_path)) as chk:
+            final_w, final_h = int(chk.size[0]), int(chk.size[1])
+        scale = final_w / float(raw_w) if raw_w > 0 else 1.0
+        downsampled = final_w < raw_w
+        try:
+            disp_bytes = int(disp_path.stat().st_size)
+        except OSError:
+            disp_bytes = 0
+
+        new_image = {"path": _posix(disp_path), "width": final_w, "height": final_h, "bytes": disp_bytes}
+        scale_out = round(scale, 4)
+        new_controls, new_marks = _retag_controls_scale(
+            full_controls, full_marks, cap, scale, final_w, final_h)
+
+        out["image"] = new_image
+        out["scale"] = scale_out
+        out["downsampled"] = bool(downsampled)
+        out["controls"] = new_controls
+        out["marks"] = new_marks
+        notes = [n for n in (out.get("notes") or []) if not str(n).startswith("图像已缩放到 ")]
+        if downsampled:
+            notes.append("图像已缩放到 %d×%d（scale=%s）" % (final_w, final_h, scale_out))
+        out["notes"] = notes
+
+        last["image"] = dict(new_image)
+        last["scale"] = scale_out
+        last["downsampled"] = bool(downsampled)
+        last["controls"] = new_controls
+        last["marks"] = new_marks
+        return True
+    finally:
+        raw_img.close()
+
+
+def _project_see_view(ctx: Ctx, canon_payload: dict, req_args: dict) -> dict:
+    out = dict(canon_payload or {})
+    out.pop("all_texts", None)
+    cap = dict(out.get("capture") or {})
+    raw_req = req_args.get("max_width")
+    if raw_req is None:
+        req_w = CANONICAL_VIEW_WIDTH
+    else:
+        try:
+            req_w = int(raw_req)
+        except (TypeError, ValueError):
+            req_w = CANONICAL_VIEW_WIDTH
+
+    cur_w = int((out.get("image") or {}).get("width") or 0)
+    cap_w = int(cap.get("w") or 0)
+    if cap_w > 0:
+        expected_w = cap_w if req_w <= 0 else min(cap_w, req_w)
+    else:
+        expected_w = req_w if req_w > 0 else cur_w
+    need_width = expected_w > 0 and cur_w != expected_w
+    if need_width and cur_w > 0:
+        try:
+            _rerender_display_at_width(ctx, out, req_w, cap)
+        except Exception as exc:
+            print("[cu-lens][server] 视图宽度重画失败（沿用分析原图）: %s" % exc, file=sys.stderr)
+
+    controls_all = list(out.get("controls") or [])
+    texts_all = list(out.get("texts") or [])
+    if req_args.get("max_controls") is not None:
+        try:
+            mc = max(0, int(req_args["max_controls"]))
+            out["controls"] = controls_all[:mc]
+        except (TypeError, ValueError):
+            out["controls"] = controls_all
+    else:
+        out["controls"] = controls_all
+    if req_args.get("max_texts") is not None:
+        try:
+            mt = max(0, int(req_args["max_texts"]))
+            out["texts"] = texts_all[:mt]
+        except (TypeError, ValueError):
+            out["texts"] = texts_all
+    else:
+        out["texts"] = texts_all
+    return out
+
+
+def op_see_smart(ctx: Ctx, args: dict) -> dict:
+    """see 与 act post 的统一入口：固定分析档位走热缓存，按本次请求投影视图。"""
+    args = args if isinstance(args, dict) else {}
+    # 视觉锚点依赖调用时上下文模板且要求必现，保持原冷路径逐字行为（不进热缓存）。
+    if isinstance(args.get("anchors"), list) and len(args["anchors"]) > 0:
+        return op_see(ctx, args)
+
+    canon_args = _canon_see_args(args)
+    try:
+        req_settle_ms = max(0, min(10000, int(args.get("settle_ms") or 0)))
+    except (TypeError, ValueError):
+        req_settle_ms = 0
+    cold_args = dict(canon_args, settle_ms=req_settle_ms)
+    hot = getattr(ctx, "hot", None)
+    canon_payload = None
+    if hot is not None and getattr(hot, "enabled", False):
+        capture_out = {}
+
+        def _cold_see(_frame=None):
+            return op_see(ctx, cold_args, _capture_out=capture_out)
+
+        canon_payload = hot.try_see(canon_args, _cold_see, on_hit=_hot_on_hit(ctx))
+        if isinstance(canon_payload, dict) and not canon_payload.get("cached"):
+            last = getattr(ctx, "last_shot", None) or {}
+            all_texts = last.get("all_texts")
+            if isinstance(all_texts, list):
+                canon_payload = dict(canon_payload)
+                canon_payload["all_texts"] = list(all_texts)
+            try:
+                shot = canon_payload.get("shot")
+                raw_image = capture_out.get("raw_image")
+                grab = capture_out.get("grab")
+                display_path = (canon_payload.get("image") or {}).get("path")
+                raw_path = None
+                if shot is not None:
+                    meta = (getattr(ctx, "shots_meta", None) or {}).get(shot)
+                    if isinstance(meta, dict):
+                        raw_path = meta.get("raw_path")
+                if raw_image is not None and grab is not None and raw_path and display_path:
+                    hot.adopt_cold(canon_args, raw_image, grab, canon_payload, raw_path, display_path)
+            except Exception:
+                pass
+    else:
+        canon_payload = op_see(ctx, cold_args)
+    return _project_see_view(ctx, canon_payload, args)
 
 
 # ---------------------------------------------------------------------------
@@ -1378,6 +1723,7 @@ def _hot_analyze_frame(ctx: Ctx, frame, args: dict, workdir) -> dict:
         shot=0, anchors=None, capture_ms=0, anchors_ms=0, total_ms=0,
         notes=list(getattr(frame, "notes", None) or []),
     )
+    payload["all_texts"] = payload.pop("_all_texts", None) or list(payload.get("texts") or [])
     return {"payload": payload, "raw_path": str(raw_path), "display_path": str(display_path)}
 
 
@@ -1394,6 +1740,11 @@ def _hot_on_hit(ctx: Ctx):
         target = payload.get("target") or record.get("target") or "foreground"
         window = payload.get("window")
         texts = payload.get("texts") or []
+        all_texts = payload.get("all_texts")
+        if not isinstance(all_texts, list) or not all_texts:
+            all_texts = list(texts)
+        else:
+            all_texts = list(all_texts)
         controls = payload.get("controls") or []
         marks = payload.get("marks") or []
         ocr_payload = payload.get("ocr") or {}
@@ -1424,6 +1775,8 @@ def _hot_on_hit(ctx: Ctx):
             },
             "image": dict(image_payload),
             "texts": texts,
+            "all_texts": all_texts,
+            "texts_truncated": len(all_texts) > len(texts),
             "controls": controls,
             "marks": marks,
             "ocr": {
@@ -1572,6 +1925,7 @@ def _build_hotcache(ctx: Ctx, logger=None):
 def handle_request(ctx: Ctx, request) -> dict:
     """处理一个已解析的请求对象，返回响应对象（不抛异常）。"""
     request_id = request.get("id") if isinstance(request, dict) else None
+    live_held = False
     try:
         if not isinstance(request, dict):
             raise EngineError("bad_args", "请求必须是 JSON 对象")
@@ -1582,6 +1936,17 @@ def handle_request(ctx: Ctx, request) -> dict:
         args = _as_args(request.get("args"))
 
         started = time.perf_counter()
+        live = getattr(ctx, "live", None)
+        if live is not None:
+            try:
+                if callable(getattr(live, "touch", None)):
+                    live.touch()
+                # 请求执行期间保持抓帧（长 wait / 长文本输入不会因 idle 中途停掉活帧）
+                if callable(getattr(live, "hold", None)):
+                    live.hold()
+                    live_held = True
+            except Exception:
+                pass
         session_token = _apply_request_session(ctx, args)
         hot = getattr(ctx, "hot", None)
         # 非 see 的 op 执行期间暂停热缓存后台抓帧/分析（避免与 act/wait/probe 抢 CPU/OCR）；
@@ -1598,35 +1963,29 @@ def handle_request(ctx: Ctx, request) -> dict:
             try:
                 if op == "hello":
                     payload = op_hello(ctx)
+                elif op == "control":
+                    payload = op_control(ctx, args)
                 elif op == "see":
-                    if hot is not None and getattr(hot, "enabled", False):
-                        capture_out = {}
-
-                        def _cold_see(_frame=None):
-                            return op_see(ctx, args, _capture_out=capture_out)
-
-                        payload = hot.try_see(args, _cold_see, on_hit=_hot_on_hit(ctx))
-                        if isinstance(payload, dict) and not payload.get("cached"):
-                            try:
-                                shot = payload.get("shot")
-                                raw_image = capture_out.get("raw_image")
-                                grab = capture_out.get("grab")
-                                display_path = (payload.get("image") or {}).get("path")
-                                raw_path = None
-                                if shot is not None:
-                                    meta = (getattr(ctx, "shots_meta", None) or {}).get(shot)
-                                    if isinstance(meta, dict):
-                                        raw_path = meta.get("raw_path")
-                                if raw_image is not None and grab is not None and raw_path and display_path:
-                                    hot.adopt_cold(args, raw_image, grab, payload, raw_path, display_path)
-                            except Exception:
-                                pass
-                    else:
-                        payload = op_see(ctx, args)
+                    payload = op_see_smart(ctx, args)
                 elif op == "shutdown":
                     payload = {"ok": True}
                 elif op in LAZY_MODULES:
-                    payload = _op_lazy(ctx, op, args)
+                    overlay = getattr(ctx, "overlay", None)
+                    overlay_active = False
+                    if op == "act" and overlay is not None and callable(getattr(overlay, "set_active", None)):
+                        try:
+                            overlay.set_active(True)
+                            overlay_active = True
+                        except Exception:
+                            overlay_active = False
+                    try:
+                        payload = _op_lazy(ctx, op, args)
+                    finally:
+                        if overlay_active:
+                            try:
+                                overlay.set_active(False)
+                            except Exception:
+                                pass
                 else:
                     raise EngineError("unsupported", "未知 op: %r" % op, {"op": op})
             finally:
@@ -1664,7 +2023,14 @@ def handle_request(ctx: Ctx, request) -> dict:
         response = {"id": request_id}
         response.update(payload)
         if op == "act":
-            response["ok"] = True
+            # 默认顶层 ok=true（单项失败在 results[]）；用户接管/暂停时如实 ok:false。
+            err = payload.get("error") if isinstance(payload.get("error"), dict) else None
+            if (payload.get("took_over") or payload.get("paused")
+                    or payload.get("cancelled")
+                    or (err and err.get("code") in ("user_paused", "cancelled"))):
+                response["ok"] = False
+            else:
+                response["ok"] = True
         else:
             response["ok"] = bool(payload.get("ok", True))
         return response
@@ -1672,6 +2038,12 @@ def handle_request(ctx: Ctx, request) -> dict:
         return _error_response(request_id, exc.code, exc.message, exc.detail)
     except Exception as exc:
         return _error_from_exception(request_id, exc)
+    finally:
+        if live_held:
+            try:
+                ctx.live.release()
+            except Exception:
+                pass
 
 
 def dispatch(ctx: Ctx, request) -> dict:
@@ -1723,6 +2095,46 @@ def main(argv=None) -> int:
     win32.dpi_aware()
 
     ctx = Ctx(home, session, ns.plugin_root, config)
+    ctx.see_fn = lambda see_args: op_see_smart(ctx, see_args)
+
+    # 类 Skydive（v1.10.0）：活帧缓冲 / 接管检测 / 屏上叠加层。任何一项失败都不影响既有功能。
+    try:
+        live_mod = importlib.import_module("liveframe")
+        ctx.live = live_mod.from_ctx(ctx)
+        if ctx.live.enabled:
+            ctx.live.start()
+    except Exception as exc:
+        ctx.live = None
+        ctx.notes.append("活帧缓冲启动失败：%s" % exc)
+    try:
+        tk_mod = importlib.import_module("takeover")
+        takeover_env = (os.environ.get("CU_LENS_TAKEOVER") or "").strip().lower()
+        takeover_on = takeover_env not in ("", "0", "false", "off", "no", "disabled")
+        ctx.takeover = tk_mod.TakeoverController(ctx, enabled=takeover_on)
+        if ctx.takeover.enabled:
+            ctx.takeover.start()
+    except Exception as exc:
+        ctx.takeover = None
+        ctx.notes.append("用户接管检测启动失败：%s" % exc)
+    try:
+        overlay_mod = importlib.import_module("overlay")
+        ctx.overlay = overlay_mod.controller_from_ctx(ctx)
+        ctx.overlay.start()
+    except Exception as exc:
+        ctx.overlay = None
+        ctx.notes.append("屏上叠加层启动失败：%s" % exc)
+
+    def _emit_event(obj):
+        line = jdump(obj) + "\n"
+        with _OUT_LOCK:
+            try:
+                sys.stdout.write(line)
+                sys.stdout.flush()
+            except Exception:
+                pass
+
+    ctx.emit_event = _emit_event
+
     try:
         hot = _build_hotcache(ctx)
         if hot is not None and getattr(hot, "enabled", False):
@@ -1764,8 +2176,9 @@ def main(argv=None) -> int:
             else:
                 response = handle_request(ctx, request)
             try:
-                stdout.write(jdump(response) + "\n")
-                stdout.flush()
+                with _OUT_LOCK:
+                    stdout.write(jdump(response) + "\n")
+                    stdout.flush()
             except (BrokenPipeError, OSError):
                 break
             if isinstance(request, dict) and str(request.get("op", "")).strip().lower() == "shutdown":

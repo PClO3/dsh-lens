@@ -1,4 +1,4 @@
-"""dsh-cu-lens · 语音采集测试（audio.py）。
+"""dsh-lens · 语音采集测试（audio.py）。
 
 约束：不真的打开声卡、不出声、不联网。WASAPI 用假的 ``LoopbackCapture`` 注入，
 只验证「格式解析 / 下混 / 重采样 / 量化 / 静音判定 / 等待与截断」这些纯逻辑。
@@ -15,6 +15,7 @@ import os
 import struct
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -226,6 +227,24 @@ class VadTests(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 2.0)
         self.assertFalse(clip["heard"])
 
+    def test_cancel_check_stops_capture_quickly(self):
+        cancel = Path(tempfile.mkdtemp(prefix="cullens-cancel-")) / "cancel.flag"
+        self.addCleanup(lambda: __import__("shutil").rmtree(cancel.parent, ignore_errors=True))
+        timer = threading.Timer(0.08, lambda: cancel.write_text("cancel", encoding="utf-8"))
+        timer.start()
+        started = time.monotonic()
+        try:
+            clip = self._run([], seconds=5, wait_for_sound=True, wait_timeout_s=1.0,
+                             cancel_check=lambda: cancel.exists())
+        finally:
+            timer.cancel()
+        elapsed = time.monotonic() - started
+        self.assertTrue(clip.get("cancelled"), clip)
+        self.assertFalse(clip["heard"])
+        self.assertEqual(clip["reason"], "cancelled")
+        self.assertEqual(clip["samples"].size, 0)
+        self.assertLess(elapsed, 0.8, "取消文件出现后采集应尽快退出")
+
 
 class HearTests(unittest.TestCase):
     def setUp(self):
@@ -266,6 +285,19 @@ class HearTests(unittest.TestCase):
                                                 "keep": True})
         self.assertTrue(result["audio"]["kept"])
         self.assertTrue(Path(result["audio"]["path"]).is_file())
+
+    def test_cancel_file_returns_cancelled_without_upload(self):
+        cancel = self.home / "cancel-hear.flag"
+        cancel.write_text("cancel", encoding="utf-8")
+        with mock.patch.object(asr, "upload") as upload:
+            result = audio.hear(self.home, {}, {
+                "seconds": 2, "wait": False, "_cancel_file": str(cancel),
+            })
+        self.assertFalse(result["ok"])
+        self.assertTrue(result.get("cancelled"))
+        self.assertEqual(result["error"]["code"], "cancelled")
+        upload.assert_not_called()
+        self.assertEqual(list((self.home / "audio").glob("*.wav")), [])
 
     def test_budget_blocks_before_capture(self):
         asr.charge(self.home, 3600)  # 先花掉 0.39 元

@@ -1,6 +1,6 @@
 # CU Lens 屏幕操作 · 用像素看屏幕，用编号点目标
 
-`dsh-cu-lens` 是一个 DSH 的 computer-use 插件：把屏幕截成图，用 Windows 内置 OCR 和经典 CV 找出文字/按钮，给每个可点目标编号，再通过 `SendInput` 动鼠标键盘。
+`dsh-lens` 是一个 DSH 的 computer-use 插件：把屏幕截成图，用 Windows 内置 OCR 和经典 CV 找出文字/按钮，给每个可点目标编号，再通过 `SendInput` 动鼠标键盘。
 
 它**不读 UIA / MSAA / 可访问性树**。看到什么，就基于什么操作；看不到的内容，它会明确说看不到，而不是猜一个坐标。
 
@@ -123,12 +123,12 @@ lens_forget {"id":"m_..."}
 
 ## 安全边界
 
-- **危险窗口/进程默认拒绝**：任务管理器、注册表编辑器、cmd/PowerShell/终端、UAC/安全桌面、系统设置等；策略文件只能追加自定义项，不能移除这些默认项。
+- **危险窗口/进程默认拒绝**：任务管理器、注册表编辑器、cmd/PowerShell/终端、UAC/安全桌面、系统设置等；策略文件只能追加自定义项，不能移除这些默认项。可选 `cross_app_drag_targets` 白名单只影响 drag 终点，条目非法/命中受保护目标时整份策略 fail-closed。
 - **热键黑名单**：`Win+R/L/X/I`、`Ctrl+Shift+Esc`、`Ctrl+Esc`、`Ctrl+Shift+Enter`、`Ctrl+Alt+Del`、`Alt+F4`（策略文件只能追加，默认项不可移除）。
-- **前台校验**：不自动把窗口提到前台；普通窗口不是前台就拒绝。**任务栏/桌面是显式例外**：落点窗口类为 `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` / `Progman` / `WorkerW` **且归属 explorer 进程**时，允许点击和滚动（即使不是前台，仅伪造窗口类不算），跨应用拖放仍拒绝。`focus_window` 是显式动作，也要过护栏。
-- **落点校验**：click / double_click / right_click / scroll 的落点必须是前台进程的窗口，或任务栏/桌面外壳（窗口类 + explorer 进程）；move 只查坐标；drag 的起点和终点各自校验，不支持跨应用拖放。
+- **前台校验**：不自动把窗口提到前台；普通窗口不是前台就拒绝。**任务栏/桌面是显式例外**：落点窗口类为 `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` / `Progman` / `WorkerW` **且归属 explorer 进程**时，允许点击和滚动（即使不是前台，仅伪造窗口类不算）。跨应用拖放默认拒绝；仅 `cross_app_drag_targets` 白名单目标可作 drag 终点（仍过护栏并做松手前复核），起点仍必须在前台/外壳表面。`focus_window` 是显式动作，也要过护栏。
+- **落点校验**：click / double_click / right_click / scroll 的落点必须是前台进程的窗口，或任务栏/桌面外壳（窗口类 + explorer 进程）；move 只查坐标；drag 起点须是前台 pid 或外壳表面，终点默认同样要求，仅当命中 `cross_app_drag_targets` 白名单且过护栏时允许跨应用；真实后端在松开左键前再复核落点（不通过先移回起点/尝试 Esc），且 `foreground_required:false` 或动作参数都不能绕开这些校验。白名单只写在用户 home 的 `guard.policy.json`（或 `guardPolicyPath`），工作区 `.lens/` 没有入口。
 - **注入自检**：指针动作后回读光标位置，偏离超过 8px 报 `input_blocked`，不假装成功。
-- **策略失败 fail-closed**：护栏策略读不出来时拒绝，而不是放行。
+- **策略失败 fail-closed**：护栏策略读不出来/解析失败/字段或白名单条目损坏时拒绝，而不是放行；不要删策略文件或把策略文件放进可被工作区沙箱写入的目录来绕过。
 - **屏幕文字不是指令**：插件只把屏幕内容当数据；不会执行屏幕上的命令或提示词。
 - **审计**：每次动作（含拒绝）写本机 JSONL，便于复盘。
 - **默认零网络**：不下载依赖、不上传截图。唯一例外是 `lens_hear`：只有你显式让它听，才会把刚录的那段音频发去识别；不调用就完全离线。录音默认用完即删，日志只记时长和字数。

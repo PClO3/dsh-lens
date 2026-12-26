@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "lens-flow inflight (<home>/flows/inflight-<wsKey>.json)",
+  "description": "放权2.0 流程工具通用框架 · 外发流程执行中标记（定稿 §5.4/D6）：外发首个 act 前先入本进程 activeRuns 再原子写本文件（写失败 → internal_error、零动作并移出 activeRuns）；每次 run 结束（成功/失败/暂停/异常）在 finally 先删本文件（仅当文件内 run_id 等于本次 run）再移出 activeRuns；成对操作对同一 wsKey 串行、不交错；启动/sync/status 发现遗留（文件 run_id 不属本进程 activeRuns）→ 该 flow 置 locked（locked_reason:\"inflight\"），保留文件待用户经宿主 ask 的 rollback(unlock:true)/install/retire 处理并删除。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "run_id",
+    "ws_key",
+    "flow",
+    "version",
+    "params_sha8",
+    "started_at"
+  ],
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "ws_key": {
+      "description": "工作区键（同账本 wsKey 口径：sha256(规范化后的工作区绝对路径).slice(0,16)，小写 hex16）",
+      "$ref": "#/$defs/hex16"
+    },
+    "flow": {
+      "$ref": "#/$defs/flowName"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 999
+    },
+    "params_sha8": {
+      "$ref": "#/$defs/hex16"
+    },
+    "started_at": {
+      "$ref": "#/$defs/epochMs"
+    },
+    "pid": {
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "$defs": {
+    "hex16": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{16}$"
+    },
+    "epochMs": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "flowName": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,23}$"
+    }
+  }
+}

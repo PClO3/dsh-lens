@@ -33,6 +33,7 @@ from pathlib import Path
 import numpy as np
 
 import asr as asr_mod
+import reqcancel
 
 # ---------------------------------------------------------------------------
 # COM / WASAPI 绑定
@@ -599,7 +600,8 @@ class LoopbackCapture:
 def capture_clip(device=None, seconds: float = 30.0, wait_for_sound: bool = True,
                  wait_timeout_s: float = 15.0, silence_ms: int = 800,
                  min_ms: int = 250, threshold_db: float = -45.0,
-                 poll_s: float = 0.02, preroll_ms: int = 500) -> dict:
+                 poll_s: float = 0.02, preroll_ms: int = 500,
+                 cancel_check=None) -> dict:
     """录一段：等到有声音 → 录到静音 → 返回 16 kHz 单声道 int16 与统计数据。
 
     返回 ``{samples, rate, source_rate, seconds, peak_db, rms_db, heard, waited_ms, reason, clipped}``。
@@ -627,6 +629,21 @@ def capture_clip(device=None, seconds: float = 30.0, wait_for_sound: bool = True
         poll = cap.poll_s
         sink = _PcmSink(source_rate, 16000)
         while True:
+            if callable(cancel_check):
+                try:
+                    cancelled_now = bool(cancel_check())
+                except Exception:
+                    cancelled_now = False
+                if cancelled_now:
+                    return {
+                        "samples": np.zeros(0, dtype=np.int16), "rate": 16000,
+                        "source_rate": source_rate, "seconds": 0.0,
+                        "peak_db": db_round(20 * np.log10(max(peak, 1e-9))) if peak else -120.0,
+                        "rms_db": -120.0, "heard": False,
+                        "waited_ms": int((time.monotonic() - started_at) * 1000),
+                        "reason": "cancelled", "cancelled": True,
+                        "device": cap.device_name, "clipped": False,
+                    }
             time.sleep(poll)
             now = time.monotonic()
             chunk = cap.read()
@@ -787,7 +804,8 @@ def _join_texts(parts: list[str]) -> str:
 
 
 def transcribe_segments(home, config, pcm: np.ndarray, *, key: str, price: float,
-                        keep: bool, target_dir: Path, stamp: str) -> dict:
+                        keep: bool, target_dir: Path, stamp: str,
+                        cancel_check=None) -> dict:
     """切片 → 逐段写 WAV → 上传 → 拼接 → 记账。
 
     返回 ``{ok, text, segments, request_ids, error, partial, transcribed_seconds,
@@ -804,8 +822,16 @@ def transcribe_segments(home, config, pcm: np.ndarray, *, key: str, price: float
     billed = 0
     transcribed = 0.0
     stop = False
+    cancelled = False
 
     for index, (start, end) in enumerate(spans, 1):
+        if callable(cancel_check):
+            try:
+                if cancel_check():
+                    cancelled = True
+                    break
+            except Exception:
+                pass
         chunk = pcm[start:end]
         seconds = chunk.size / 16000.0
         if chunk.size == 0:
@@ -849,7 +875,7 @@ def transcribe_segments(home, config, pcm: np.ndarray, *, key: str, price: float
 
     text = _join_texts(texts)
     result = {
-        "ok": not failures,
+        "ok": not failures and not cancelled,
         "text": text,
         "segments": segments,
         "request_ids": request_ids,
@@ -868,6 +894,15 @@ def transcribe_segments(home, config, pcm: np.ndarray, *, key: str, price: float
                         % (len(failures), "、".join(str(item["index"]) for item in failures),
                            first["message"])),
             "detail": {"failures": failures, "total_segments": len(spans)},
+        }
+    if cancelled:
+        result["ok"] = False
+        result["cancelled"] = True
+        result["error"] = {
+            "code": "cancelled",
+            "message": "听声音已取消（调用方中止了这次工具调用）",
+            "detail": {"reason": "cancelled", "segments_done": len(texts),
+                       "total_segments": len(spans)},
         }
     return result
 
@@ -973,6 +1008,31 @@ def hear(home, config, args: dict) -> dict:
         raise AudioError("bad_args", "device 需要索引/ID/名字")
     if isinstance(device, str) and device.strip().isdigit():
         device = int(device.strip())
+    cancel = reqcancel.checker(args)
+
+    def _req_cancelled():
+        if cancel is None:
+            return False
+        try:
+            return bool(cancel())
+        except Exception:
+            return False
+
+    def _cancelled_result(device_name=None):
+        return {
+            "ok": False, "cancelled": True, "heard": False, "reason": "cancelled",
+            "error": {
+                "code": "cancelled",
+                "message": "听声音已取消（调用方中止了这次工具调用）",
+                "detail": {"reason": "cancelled"},
+            },
+            "device": device_name if device_name is not None else device,
+            "usage": None,
+            "timings": {"total_ms": _ms(started)},
+        }
+
+    if _req_cancelled():
+        return _cancelled_result()
 
     price = asr_mod.resolve_price(config)
     budget = asr_mod.check_budget(home, config.get("audio_budget_yuan"), seconds, price)
@@ -983,7 +1043,12 @@ def hear(home, config, args: dict) -> dict:
         device=device, seconds=seconds, wait_for_sound=wait,
         wait_timeout_s=wait_ms / 1000.0, silence_ms=int(silence_ms),
         min_ms=int(min_ms), threshold_db=threshold,
+        cancel_check=cancel,
     )
+    if clip.get("cancelled") or _req_cancelled():
+        result = _cancelled_result(clip.get("device"))
+        result["waited_ms"] = clip.get("waited_ms", 0)
+        return result
     if not clip["heard"]:
         return {
             "ok": True,
@@ -1048,6 +1113,7 @@ def hear(home, config, args: dict) -> dict:
     outcome = transcribe_segments(
         home, config, pcm, key=key, price=price, keep=keep,
         target_dir=target_dir, stamp=stamp,
+        cancel_check=cancel,
     )
     result["ok"] = outcome["ok"]
     result["text"] = outcome["text"]
@@ -1055,6 +1121,14 @@ def hear(home, config, args: dict) -> dict:
     result["segments"] = outcome["segments"]
     result["transcribed_seconds"] = outcome["transcribed_seconds"]
     result["error"] = outcome["error"]
+    if outcome.get("cancelled") or _req_cancelled():
+        result["ok"] = False
+        result["cancelled"] = True
+        result["error"] = outcome.get("error") or {
+            "code": "cancelled",
+            "message": "听声音已取消（调用方中止了这次工具调用）",
+            "detail": {"reason": "cancelled"},
+        }
 
     paths = [item["path"] for item in outcome["segments"] if item.get("path")]
     result["audio"]["paths"] = paths

@@ -1,4 +1,4 @@
-"""dsh-cu-lens · 画面快照与比对（PROTOCOL §A.6 / §B vis）。
+"""dsh-lens · 画面快照与比对（PROTOCOL §A.6 / §B vis）。
 
 设计要点
 --------

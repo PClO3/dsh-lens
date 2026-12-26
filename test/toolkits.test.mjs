@@ -1,4 +1,4 @@
-// dsh-cu-lens · 工作区自造工具层单测（v1.8.0）
+// dsh-lens · 工作区自造工具层单测（v1.8.0）
 //
 // 运行：node test/toolkits.test.mjs
 // 末行固定输出 RESULT toolkits pass=N fail=M。
@@ -31,7 +31,7 @@ import {
 import { HARNESS_SECTION_NAME } from '../lib/harness.js';
 import { createMockHost } from './mock-host.mjs';
 
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-cu-lens-toolkits-test-'));
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lens-toolkits-test-'));
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FAKE_ENGINE = path.join(HERE, 'fake-engine.mjs');
 

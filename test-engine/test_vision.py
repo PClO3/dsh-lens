@@ -1,4 +1,4 @@
-"""dsh-cu-lens · 视觉层单测（cv / marks / annotate / find）。
+"""dsh-lens · 视觉层单测（cv / marks / annotate / find）。
 
 运行：
     python -m unittest discover -s test-engine -p "test_vision.py"

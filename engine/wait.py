@@ -1,4 +1,4 @@
-"""dsh-cu-lens · 等待条件（PROTOCOL §A.4 / §B）。
+"""dsh-lens · 等待条件（PROTOCOL §A.4 / §B）。
 
 ``run(ctx, args)`` 在**引擎进程内**轮询，命中返回 ``ok:true``；超时返回
 ``{"ok":false,"timeout":true,"error":{"code":"timeout"}}``，**绝不抛异常**
@@ -22,17 +22,22 @@
 
 from __future__ import annotations
 
+import math
 import os
 import tempfile
 import time
 from pathlib import Path
 
+import reqcancel
+
 CONDITIONS = ("text", "window", "pixel", "change", "file", "time", "stable")
 MIN_TIMEOUT_MS = 1
 MAX_TIMEOUT_MS = 1_200_000
 DEFAULT_INTERVAL_MS = 300
-MIN_INTERVAL_MS = 200
+MIN_INTERVAL_MS = 30
 MAX_INTERVAL_MS = 2000
+LIVE_DEFAULT_INTERVAL_MS = 80
+LIVE_MAX_AGE_MS = 250
 DEFAULT_TOLERANCE = 12
 DEFAULT_CHANGE_THRESHOLD = 0.01
 DEFAULT_STABLE_THRESHOLD = 0.002
@@ -211,6 +216,68 @@ def _safe_unlink(path):
         pass
 
 
+def _live_frame(ctx, max_age_ms=LIVE_MAX_AGE_MS):
+    live = getattr(ctx, "live", None)
+    if live is None or not getattr(live, "enabled", False):
+        return None
+    try:
+        frame = live.latest(max_age_ms=max_age_ms)
+    except Exception:
+        return None
+    if not frame or frame.get("image") is None:
+        return None
+    rect = frame.get("screen_rect") or {}
+    if not rect.get("w") or not rect.get("h"):
+        return None
+    return frame
+
+
+def _live_region_image(ctx, target, window, region):
+    """从活帧缓冲裁出请求区域（只支持默认前台窗口、无 window 参数）；不可用返回 None。"""
+    if window is not None:
+        return None
+    if str(target or "foreground").strip().lower() != "foreground":
+        return None
+    frame = _live_frame(ctx)
+    if frame is None:
+        return None
+    rect = frame["screen_rect"]
+    image = frame["image"]
+    if region is None:
+        return image
+    cx0 = max(rect["x"], region["x"])
+    cy0 = max(rect["y"], region["y"])
+    cx1 = min(rect["x"] + rect["w"], region["x"] + region["w"])
+    cy1 = min(rect["y"] + rect["h"], region["y"] + region["h"])
+    if cx1 <= cx0 or cy1 <= cy0:
+        return None
+    return image.crop((cx0 - rect["x"], cy0 - rect["y"],
+                       cx1 - rect["x"], cy1 - rect["y"]))
+
+
+def _live_pixel(ctx, x, y, region):
+    """从活帧缓冲读像素/区域主色；不可用返回 None。"""
+    frame = _live_frame(ctx)
+    if frame is None:
+        return None
+    rect = frame["screen_rect"]
+    image = frame["image"]
+    if region is not None:
+        rx, ry, rw, rh = region["x"], region["y"], region["w"], region["h"]
+        if rx < rect["x"] or ry < rect["y"] or rx + rw > rect["x"] + rect["w"] or ry + rh > rect["y"] + rect["h"]:
+            return None
+        cropped = image.crop((rx - rect["x"], ry - rect["y"],
+                              rx - rect["x"] + rw, ry - rect["y"] + rh))
+        return _avg_rgb(cropped)
+    if x < rect["x"] or y < rect["y"] or x >= rect["x"] + rect["w"] or y >= rect["y"] + rect["h"]:
+        return None
+    try:
+        px = image.convert("RGB").getpixel((int(x - rect["x"]), int(y - rect["y"])))
+        return (int(px[0]), int(px[1]), int(px[2]))
+    except Exception:
+        return None
+
+
 def _grab(ctx, target="foreground", window=None, region=None):
     capture = _dep("capture")
     if not hasattr(capture, "grab"):
@@ -333,11 +400,20 @@ def _init_state(condition, args):
 def _check(ctx, args, condition, state):
     if condition == "text":
         _grab_obj, image = _grab(ctx, args.get("target") or "foreground", args.get("window"))
-        png = _save_temp_png(ctx, image)
-        try:
-            lines = _ocr_lines(ctx, png, _ocr_lang(ctx, args))
-        finally:
-            _safe_unlink(png)
+        client = getattr(ctx, "ocr", None)
+        if client is None or not hasattr(client, "recognize"):
+            raise RuntimeError("OCR 客户端不可用")
+        ocr_mod = _dep("ocr_client")
+        res = ocr_mod.recognize_image(client, image, lang=_ocr_lang(ctx, args),
+                                      tmp_dir=str(_tmp_dir(ctx)), prefix="wait-")
+        if isinstance(res, dict):
+            if res.get("ok") is False:
+                raise RuntimeError(res.get("error") or res.get("message") or "OCR 不可用")
+            lines = list(res.get("lines") or [])
+        elif isinstance(res, (list, tuple)):
+            lines = list(res)
+        else:
+            raise RuntimeError("OCR 返回格式不认识: %s" % type(res).__name__)
         matches = _find_search(lines, state["query"])
         found = bool(matches)
         hit = found if state["state"] == "appear" else not found
@@ -378,15 +454,23 @@ def _check(ctx, args, condition, state):
         x, y = state["x"], state["y"]
         region = state["region"]
         if region is not None:
-            _grab_obj, image = _grab(ctx, "screen", None, region)
-            rgb = _avg_rgb(image)
+            live_rgb = _live_pixel(ctx, x, y, region)
+            if live_rgb is not None:
+                rgb = live_rgb
+            else:
+                _grab_obj, image = _grab(ctx, "screen", None, region)
+                rgb = _avg_rgb(image)
             detail_region = region
         else:
-            _grab_obj, image = _grab(ctx, "screen", None, {"x": x, "y": y, "w": 1, "h": 1})
-            try:
-                rgb = tuple(int(v) for v in image.convert("RGB").getpixel((0, 0))[:3])
-            except Exception as exc:
-                raise RuntimeError("读取像素失败: %s" % exc) from exc
+            live_rgb = _live_pixel(ctx, x, y, None)
+            if live_rgb is not None:
+                rgb = live_rgb
+            else:
+                _grab_obj, image = _grab(ctx, "screen", None, {"x": x, "y": y, "w": 1, "h": 1})
+                try:
+                    rgb = tuple(int(v) for v in image.convert("RGB").getpixel((0, 0))[:3])
+                except Exception as exc:
+                    raise RuntimeError("读取像素失败: %s" % exc) from exc
             detail_region = {"x": x, "y": y, "w": 1, "h": 1}
         dist = max(abs(rgb[i] - state["expected"][i]) for i in range(3))
         hit = dist <= state["tolerance"]
@@ -405,9 +489,12 @@ def _check(ctx, args, condition, state):
         }
 
     if condition == "change":
-        _grab_obj, image = _grab(
-            ctx, args.get("target") or "foreground", args.get("window"), state["region"]
-        )
+        image = _live_region_image(ctx, args.get("target") or "foreground",
+                                   args.get("window"), state["region"])
+        if image is None:
+            _grab_obj, image = _grab(
+                ctx, args.get("target") or "foreground", args.get("window"), state["region"]
+            )
         vis = _dep("vis")
         snapshot = vis.capture_snapshot(image)
         if state["baseline"] is None:
@@ -426,9 +513,12 @@ def _check(ctx, args, condition, state):
         }
 
     if condition == "stable":
-        _grab_obj, image = _grab(
-            ctx, args.get("target") or "foreground", args.get("window"), state["region"]
-        )
+        image = _live_region_image(ctx, args.get("target") or "foreground",
+                                   args.get("window"), state["region"])
+        if image is None:
+            _grab_obj, image = _grab(
+                ctx, args.get("target") or "foreground", args.get("window"), state["region"]
+            )
         vis = _dep("vis")
         snapshot = vis.capture_snapshot(image)
         prev = state["prev"]
@@ -477,6 +567,125 @@ def _check(ctx, args, condition, state):
 
 # ---------------------------------------------------------------- 入口
 
+def _live_can_serve(ctx, condition, state, args):
+    """本次轮询是否真的能走活帧缓冲（否则不要用 80ms 高频冷抓屏）。"""
+    live = getattr(ctx, "live", None)
+    if live is None or not getattr(live, "enabled", False):
+        return False
+    frame = _live_frame(ctx)
+    if frame is None:
+        return False
+    rect = frame.get("screen_rect") or {}
+    if not rect.get("w") or not rect.get("h"):
+        return False
+    rx, ry, rw, rh = rect["x"], rect["y"], rect["w"], rect["h"]
+
+    def _inside(x, y, w, h):
+        return x >= rx and y >= ry and x + w <= rx + rw and y + h <= ry + rh
+
+    region = state.get("region")
+    if condition == "pixel":
+        if region is not None:
+            return _inside(region["x"], region["y"], region["w"], region["h"])
+        x, y = state["x"], state["y"]
+        return rx <= x < rx + rw and ry <= y < ry + rh
+    # change / stable
+    if args.get("window") is not None:
+        return False
+    if str(args.get("target") or "foreground").strip().lower() != "foreground":
+        return False
+    if region is not None:
+        return _inside(region["x"], region["y"], region["w"], region["h"])
+    return True
+
+
+def _takeover_watch(ctx):
+    tk = getattr(ctx, "takeover", None)
+    if tk is None:
+        return None, None
+    seq0 = None
+    marker = getattr(tk, "mark", None)
+    if callable(marker):
+        try:
+            seq0 = marker()
+        except Exception:
+            seq0 = None
+    return tk, seq0
+
+
+def _takeover_abort(ctx, tk, seq0, polls=0, elapsed_ms=0):
+    """等待期间用户接管/急停 → 返回 user_paused 结果（不抛异常）；否则 None。"""
+    if tk is None:
+        return None
+    try:
+        paused = False
+        checker = getattr(tk, "is_paused", None)
+        if callable(checker):
+            paused = bool(checker())
+        active = False
+        if seq0 is not None and callable(getattr(tk, "activity_since", None)):
+            active = bool(tk.activity_since(seq0))
+        if active and not paused:
+            note = getattr(tk, "note_user_activity", None)
+            if callable(note):
+                note()
+            paused = True
+        if not paused:
+            return None
+        state = {}
+        status = getattr(tk, "status", None)
+        if callable(status):
+            got = status()
+            if isinstance(got, dict):
+                state = got
+        kind = state.get("kind") or "took_over"
+        message = (
+            "用户已按急停/点停止按钮，等待已中止，等待恢复（Ctrl+Alt+X 或 lens_status action=resume）。"
+            if kind == "panic"
+            else "检测到用户输入：用户已接管，等待已中止，等待恢复（Ctrl+Alt+X 或 lens_status action=resume）。"
+        )
+        return {
+            "ok": False,
+            "matched": False,
+            "paused": True,
+            "took_over": kind == "took_over",
+            "polls": polls,
+            "elapsed_ms": elapsed_ms,
+            "error": {
+                "code": "user_paused",
+                "message": message,
+                "detail": {"reason": kind},
+            },
+        }
+    except Exception:
+        return None
+
+
+def _request_abort(req_check, condition, polls, elapsed_ms):
+    """调用方取消文件出现 → 返回 cancelled 结果（不设 paused/took_over）；否则 None。"""
+    if req_check is None:
+        return None
+    try:
+        cancelled = bool(req_check())
+    except Exception:
+        cancelled = False
+    if not cancelled:
+        return None
+    return {
+        "ok": False,
+        "matched": False,
+        "cancelled": True,
+        "polls": polls,
+        "elapsed_ms": elapsed_ms,
+        "detail": {"condition": condition},
+        "error": {
+            "code": "cancelled",
+            "message": "等待已取消（调用方中止了这次工具调用）",
+            "detail": {"reason": "cancelled", "condition": condition},
+        },
+    }
+
+
 def run(ctx, args):
     """执行一次等待；超时返回 ``ok:false``，不抛异常。"""
     if args is None:
@@ -490,12 +699,34 @@ def run(ctx, args):
         )
     condition = condition.strip().lower()
     timeout_ms = _require_int(args, "timeout_ms", MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
+    state = _init_state(condition, args)
     interval_ms = _interval_ms(args)
+    if args.get("interval_ms") is None and condition in ("pixel", "change", "stable"):
+        # 只有活帧确实能覆盖本次目标时才默认 80ms 高频轮询；否则维持 300ms，
+        # 避免 screen 目标/窗口目标/活帧过旧时退化成每 80ms 一次全屏冷抓屏。
+        if _live_can_serve(ctx, condition, state, args):
+            interval_ms = LIVE_DEFAULT_INTERVAL_MS
 
     start = _now()
+    tk, tk_seq0 = _takeover_watch(ctx)
+    req_check = reqcancel.checker(args)
     if condition == "time":
-        _sleep(timeout_ms / 1000.0)
+        # 分小段睡：等待期间用户急停/接管/调用方取消也能很快中止，不让引擎主线程被长等待占死
+        remaining_s = timeout_ms / 1000.0
+        while remaining_s > 0:
+            req_aborted = _request_abort(req_check, condition, 0, _elapsed_ms(start))
+            if req_aborted is not None:
+                return req_aborted
+            aborted = _takeover_abort(ctx, tk, tk_seq0, 0, _elapsed_ms(start))
+            if aborted is not None:
+                return aborted
+            step = min(remaining_s, 0.05)
+            _sleep(step)
+            remaining_s -= step
         elapsed = _elapsed_ms(start)
+        req_aborted = _request_abort(req_check, condition, 0, elapsed)
+        if req_aborted is not None:
+            return req_aborted
         return {
             "ok": True,
             "matched": True,
@@ -504,12 +735,17 @@ def run(ctx, args):
             "detail": {"condition": "time", "slept_ms": elapsed, "timeout_ms": timeout_ms},
         }
 
-    state = _init_state(condition, args)
     polls = 0
     last_error = None
     while True:
+        req_aborted = _request_abort(req_check, condition, polls, _elapsed_ms(start))
+        if req_aborted is not None:
+            return req_aborted
         if polls > 0 and _elapsed_ms(start) >= timeout_ms:
             break
+        aborted = _takeover_abort(ctx, tk, tk_seq0, polls, _elapsed_ms(start))
+        if aborted is not None:
+            return aborted
         polls += 1
         try:
             hit, detail = _check(ctx, args, condition, state)
@@ -518,6 +754,9 @@ def run(ctx, args):
             if condition == "stable":
                 state["streak"] = 0
             hit, detail = False, {}
+        req_aborted = _request_abort(req_check, condition, polls, _elapsed_ms(start))
+        if req_aborted is not None:
+            return req_aborted
         if hit:
             return {
                 "ok": True,
@@ -529,7 +768,20 @@ def run(ctx, args):
         remaining = timeout_ms - _elapsed_ms(start)
         if remaining <= 0:
             break
-        _sleep(min(interval_ms, remaining) / 1000.0)
+        sleep_ms = min(interval_ms, remaining)
+        if tk is None and req_check is None:
+            _sleep(sleep_ms / 1000.0)
+        else:
+            steps = max(1, int(math.ceil(sleep_ms / 50.0)))
+            each_s = (sleep_ms / 1000.0) / steps
+            for _ in range(steps):
+                req_aborted = _request_abort(req_check, condition, polls, _elapsed_ms(start))
+                if req_aborted is not None:
+                    return req_aborted
+                aborted = _takeover_abort(ctx, tk, tk_seq0, polls, _elapsed_ms(start))
+                if aborted is not None:
+                    return aborted
+                _sleep(each_s)
 
     error_detail = {"condition": condition, "timeout_ms": timeout_ms, "polls": polls}
     if last_error:

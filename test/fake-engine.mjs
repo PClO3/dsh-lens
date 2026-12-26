@@ -1,4 +1,4 @@
-// dsh-cu-lens · 测试用假引擎
+// dsh-lens · 测试用假引擎
 //
 // 用 node 冒充 Python 引擎，实现 PROTOCOL.md §A 的最小子集，供 test/plugin.test.mjs 走真实桥接。
 // 用法（bridge 会自动追加 --home / --session）：
@@ -37,6 +37,11 @@ const TINY_PNG = Buffer.from(
 );
 
 let shot = 0;
+let overlayItems = [];
+let overlaySeq = 0;
+let takeoverPaused = false;
+let takeoverKind = null;
+let takeoverReason = null;
 
 function log(...args) {
   process.stderr.write(`[fake-engine] ${args.join(' ')}\n`);
@@ -111,6 +116,7 @@ function seePayload(id, args) {
     id,
     ok: true,
     shot,
+    frame_age_ms: 23,
     image: { path: imagePath, width: 1280, height: 800, bytes: TINY_PNG.length },
     screen: { width: 2880, height: 1800 },
     capture: { x: 31, y: 20, w: 2858, h: 1789 },
@@ -291,6 +297,27 @@ function actPayload(id, args) {
   } catch {
     // 记录失败不影响响应
   }
+  // 故障注入：动作目标 x=8888,y=8888 模拟「用户接管」
+  if (actions.some((action) => action && Number(action.x) === 8888 && Number(action.y) === 8888)) {
+    takeoverPaused = true;
+    takeoverKind = 'took_over';
+    takeoverReason = '检测到用户输入：用户已接管，已中止后续动作并暂停。';
+    return {
+      id,
+      ok: false,
+      paused: true,
+      took_over: true,
+      stopped: true,
+      results: actions.map((action, index) => (index === 0
+        ? {
+          index, action: action?.action ?? 'click', ok: false,
+          error: { code: 'user_paused', message: '检测到用户输入：用户已接管，已中止后续动作并暂停。', detail: { reason: 'took_over' } },
+        }
+        : { index, action: action?.action ?? 'click', skipped: true, ok: false, elapsed_ms: 0 })),
+      error: { code: 'user_paused', message: '检测到用户输入：用户已接管，已中止后续动作并暂停。', detail: { reason: 'took_over' } },
+      timings: { total_ms: 12 },
+    };
+  }
   const topFail = actions.some((action) => action?.find === '顶层失败');
   // 故障注入：顶层 expect 用「批次失败」时，模拟引擎把顶层 expect 放进 batch_expect
   //（对应「最后一条动作自己也有 expect」的场景），且整体 ok=false。
@@ -338,7 +365,148 @@ function actPayload(id, args) {
     };
     response.timings = { total_ms: 440, expect_ms: 8000 };
   }
+  // 动作后同轮回帧（默认开；return_image=false 时不带）
+  if (args?.return_image !== false && !topFail && results.some((item) => item.ok && !item.skipped)) {
+    ensureHome();
+    shot += 1;
+    const postPath = path.join(home, 'shots', `shot-${shot}.png`);
+    fs.writeFileSync(postPath, TINY_PNG);
+    response.shot = shot;
+    response.post = {
+      shot,
+      image: { path: postPath, width: 1280, height: 800, bytes: TINY_PNG.length },
+      screen: { width: 2880, height: 1800 },
+      capture: { x: 31, y: 20, w: 2858, h: 1789 },
+      scale: 0.4479,
+      downsampled: true,
+      window: { hwnd: 199406, title: '动作后窗口（fake）', process: 'msedge', foreground: true },
+      controls: [{ id: 1, kind: 'control', x: 1100, y: 800, w: 120, h: 40, cx: 1160, cy: 820, ix: 519, iy: 367, text: '确定', border: 0.9, fill: 0.6 }],
+      texts: [{ i: 1, text: '动作后文本（fake）', x: 640, y: 500, w: 160, h: 30, words: [] }],
+      marks: [{ id: 1, cx: 1160, cy: 820, text: '确定' }],
+      anchors: [],
+      ocr: { ok: true, lines: 1, engine_lang: 'zh-Hans-CN', ms: 12 },
+      notes: [],
+      timings: { total_ms: 35 },
+    };
+    response.change_summary = {
+      changed: true,
+      ratio: 0.12,
+      regions: [{ x: 100, y: 200, w: 300, h: 100 }],
+      focus_changed: false,
+      before_window: { title: '动作前窗口（fake）', process: 'msedge' },
+      after_window: { title: '动作后窗口（fake）', process: 'msedge' },
+    };
+  }
   return response;
+}
+
+function overlayPayload(id, args) {
+  try {
+    fs.mkdirSync(home, { recursive: true });
+    fs.writeFileSync(path.join(home, 'last-overlay.json'), JSON.stringify(args ?? {}));
+  } catch {
+    // ignore
+  }
+  if (args.items !== undefined && !Array.isArray(args.items)) {
+    fail(id, 'bad_args', 'items 需要数组');
+    return null;
+  }
+  const cleared = args.clear === true ? overlayItems.length : 0;
+  if (args.clear === true) overlayItems = [];
+  const added = [];
+  if (Array.isArray(args.items)) {
+    for (const item of args.items) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        fail(id, 'bad_args', 'items 每一项需要对象');
+        return null;
+      }
+      const validTypes = ['text', 'circle', 'rect', 'arrow', 'line'];
+      if (item.type !== undefined && !validTypes.includes(item.type)) {
+        fail(id, 'bad_args', 'item.type 非法');
+        return null;
+      }
+      if (!item.type && item.text === undefined && item.r === undefined
+        && item.w === undefined && item.x2 === undefined) {
+        fail(id, 'bad_args', 'item 缺少 type');
+        return null;
+      }
+      if (typeof item.id === 'string' && item.id.trim()) {
+        const key = item.id.trim();
+        const existing = overlayItems.findIndex((entry) => entry.id === key);
+        if (existing >= 0) overlayItems.splice(existing, 1);
+        overlayItems.push({ ...item, id: key });
+        added.push(key);
+      } else {
+        overlaySeq += 1;
+        const key = `o${overlaySeq}`;
+        overlayItems.push({ ...item, id: key });
+        added.push(key);
+      }
+    }
+  }
+  const deleted = [];
+  const removeId = (value) => {
+    const idx = overlayItems.findIndex((entry) => entry.id === String(value));
+    if (idx >= 0) {
+      overlayItems.splice(idx, 1);
+      deleted.push(String(value));
+    }
+  };
+  if (typeof args.delete === 'string') removeId(args.delete);
+  if (Array.isArray(args.delete_ids)) args.delete_ids.forEach(removeId);
+  if (args.ttl_ms !== undefined && (Number(args.ttl_ms) < 200 || Number(args.ttl_ms) > 600000)) {
+    fail(id, 'bad_args', 'ttl_ms 范围是 200..600000');
+    return null;
+  }
+  return {
+    id,
+    ok: true,
+    count: overlayItems.length,
+    ids: overlayItems.map((entry) => entry.id),
+    added,
+    deleted,
+    cleared,
+    rendered: true,
+    window_error: null,
+  };
+}
+
+function controlPayload(id, args) {
+  const action = args?.action ?? 'status';
+  if (!['status', 'resume'].includes(action)) {
+    fail(id, 'bad_args', 'control.action 只能是 status / resume');
+    return null;
+  }
+  if (action === 'resume') {
+    takeoverPaused = false;
+    takeoverKind = null;
+    takeoverReason = null;
+  }
+  return {
+    id,
+    ok: true,
+    action,
+    speed: process.env.CU_LENS_SPEED || 'default',
+    speed_profiles: { default: { name: 'default', label: '默认' } },
+    live: { enabled: true, fps: 10, idle_ms: 30000, has_frame: true, frame_age_ms: 12, yielded: 0 },
+    overlay: {
+      count: overlayItems.length,
+      item_ids: overlayItems.map((entry) => entry.id),
+      window_available: true,
+      stop_button: true,
+      stop_button_visible: takeoverPaused,
+      stop_button_mode: takeoverPaused ? 'resume' : 'stop',
+      stop_position: 'top-right',
+    },
+    takeover: {
+      enabled: true,
+      hooks_available: true,
+      paused: takeoverPaused,
+      kind: takeoverKind,
+      reason: takeoverReason,
+      user_events: 0,
+    },
+  };
 }
 
 function probePayload(id, args) {
@@ -656,6 +824,211 @@ function memoryPayload(id, args) {
   return null;
 }
 
+/* ------------------------------------------------------------------ */
+/* 可编程脚本与请求记录（向后兼容扩展；落盘到 <home>，桥超时重启后不丢）      */
+/* ------------------------------------------------------------------ */
+
+const scriptFile = path.join(home, 'flow-script.json');
+const scriptCounterFile = path.join(home, 'flow-script-counters.json');
+const requestLogFile = path.join(home, 'fake-requests.jsonl');
+let reqSeq = 0;
+
+function readJsonSafe(file, fallback) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonSafe(file, value) {
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(value), 'utf8');
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    log(`写脚本状态失败：${e?.message ?? e}`);
+  }
+}
+
+function loadScriptConfig() {
+  const s = readJsonSafe(scriptFile, null);
+  return s && typeof s === 'object' ? s : { rules: [] };
+}
+
+function loadScriptCounters() {
+  return readJsonSafe(scriptCounterFile, { op: {}, index: {} });
+}
+
+function bumpCounters(request) {
+  const c = loadScriptCounters();
+  c.op = c.op ?? {};
+  c.index = c.index ?? {};
+  const op = request?.op ?? 'unknown';
+  const kind = request?.args?.kind;
+  c.op[op] = (c.op[op] ?? 0) + 1;
+  const bumpIdx = (key) => { c.index[key] = (c.index[key] ?? 0) + 1; };
+  if (op === 'act') bumpIdx('actIndex');
+  if (op === 'see') bumpIdx('seeIndex');
+  if (op === 'wait') bumpIdx('waitIndex');
+  if (op === 'probe') {
+    bumpIdx('probeIndex');
+    if (kind === 'windows') bumpIdx('probeWindowsIndex');
+    if (kind === 'find') bumpIdx('probeFindIndex');
+  }
+  writeJsonSafe(scriptCounterFile, c);
+  return c;
+}
+
+function recordRequest(request) {
+  try {
+    reqSeq += 1;
+    fs.appendFileSync(requestLogFile, `${JSON.stringify({ seq: reqSeq, ts: Date.now(), op: request?.op, args: request?.args ?? {} })}\n`, 'utf8');
+  } catch {
+    // 日志失败不影响协议
+  }
+}
+
+function firstActAction(args) {
+  return Array.isArray(args?.actions) && args.actions.length > 0 ? (args.actions[0] ?? {}) : {};
+}
+
+function ruleMatches(rule, request, counters) {
+  const m = rule?.match ?? {};
+  const args = request?.args ?? {};
+  const fa = firstActAction(args);
+  if (m.op !== undefined && m.op !== request.op) return false;
+  if (m.kind !== undefined && m.kind !== args.kind) return false;
+  if (m.condition !== undefined && m.condition !== args.condition) return false;
+  if (m.action !== undefined && m.action !== fa.action) return false;
+  if (m.find !== undefined && m.find !== fa.find) return false;
+  if (m.key !== undefined && m.key !== fa.key) return false;
+  if (m.text !== undefined) {
+    const t = request.op === 'wait' ? args.text : fa.text;
+    if (t !== m.text) return false;
+  }
+  const idx = counters?.index ?? {};
+  if (m.actIndex !== undefined && m.actIndex !== idx.actIndex) return false;
+  if (m.seeIndex !== undefined && m.seeIndex !== idx.seeIndex) return false;
+  if (m.waitIndex !== undefined && m.waitIndex !== idx.waitIndex) return false;
+  if (m.probeIndex !== undefined && m.probeIndex !== idx.probeIndex) return false;
+  if (m.probeWindowsIndex !== undefined && m.probeWindowsIndex !== idx.probeWindowsIndex) return false;
+  if (m.probeFindIndex !== undefined && m.probeFindIndex !== idx.probeFindIndex) return false;
+  return true;
+}
+
+function makeScriptPost(response, rule) {
+  ensureHome();
+  shot += 1;
+  const postPath = path.join(home, 'shots', `shot-${shot}.png`);
+  fs.writeFileSync(postPath, TINY_PNG);
+  const rawTexts = Array.isArray(rule?.postTexts)
+    ? rule.postTexts
+    : (Array.isArray(response?.post?.texts)
+      ? response.post.texts.map((t) => (typeof t === 'string' ? { text: t } : t))
+      : (typeof rule?.postText === 'string' ? [{ text: rule.postText }] : [{ text: '脚本帧文本' }]));
+  return {
+    shot: Number.isInteger(response?.post?.shot) ? response.post.shot : shot,
+    image: { path: postPath, width: 1280, height: 800, bytes: TINY_PNG.length },
+    screen: { width: 2880, height: 1800 },
+    capture: { x: 31, y: 20, w: 2858, h: 1789 },
+    scale: 0.4479,
+    window: { hwnd: 199406, title: '选课系统 · Microsoft Edge', process: 'msedge', foreground: true },
+    texts: rawTexts,
+    controls: [],
+    marks: [],
+    ocr: { ok: true, lines: rawTexts.length, engine_lang: 'zh-Hans-CN', ms: 10 },
+    notes: [],
+  };
+}
+
+function materializeScriptResponse(rule, request) {
+  const id = request.id;
+  if (rule.error && rule.response === undefined && rule.actResult === undefined) {
+    return { id, ok: false, error: rule.error, ...(rule.extra ?? {}) };
+  }
+  if (rule.actResult !== undefined) {
+    const fa = firstActAction(request.args);
+    const ar = {
+      index: 0,
+      action: fa.action ?? 'click',
+      ...rule.actResult,
+    };
+    if (rule.ambiguous === true || ar.ambiguous === true) {
+      ar.ambiguous = true;
+      if (ar.error) ar.error = { ...ar.error, code: 'not_found', detail: { ...(ar.error.detail ?? {}), ambiguous: true } };
+    }
+    const topOk = rule.topOk !== undefined ? rule.topOk : Boolean(ar.ok);
+    const out = {
+      id,
+      ok: topOk,
+      shot: shot + 1,
+      stopped: !ar.ok,
+      results: [ar],
+      timings: { total_ms: 10 },
+      ...(rule.extra ?? {}),
+    };
+    if (rule.makePost || rule.postText || rule.postTexts) {
+      out.post = makeScriptPost(out, rule);
+    }
+    return out;
+  }
+  const src = rule.response && typeof rule.response === 'object' ? structuredClone(rule.response) : { ok: true };
+  const out = { ...src, id };
+  if (out.post === true || rule.makePost) {
+    out.post = makeScriptPost(out, rule);
+  }
+  return out;
+}
+
+async function delayWithCancel(ms, cancelFile) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (typeof cancelFile === 'string' && cancelFile && fs.existsSync(cancelFile)) return true;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(20, Math.max(1, end - Date.now()))));
+  }
+  return false;
+}
+
+async function applyScriptRule(request, counters) {
+  const script = loadScriptConfig();
+  if (request.op === 'probe' && request.args?.kind === 'windows' && Array.isArray(script.windowsQueue) && script.windowsQueue.length > 0) {
+    const idx = (counters.index?.probeWindowsIndex ?? 1) - 1;
+    const chosen = idx < script.windowsQueue.length
+      ? script.windowsQueue[idx]
+      : (script.windowsStickyLast === false ? null : script.windowsQueue[script.windowsQueue.length - 1]);
+    if (chosen !== null) {
+      return { id: request.id, ok: true, count: chosen.length, windows: structuredClone(chosen) };
+    }
+  }
+  const rules = Array.isArray(script.rules) ? script.rules : [];
+  for (const rule of rules) {
+    if (!ruleMatches(rule, request, counters)) continue;
+    if (rule.action === 'crash') {
+      log('脚本故障注入：立即崩溃');
+      process.exit(3);
+    }
+    if (rule.delayMs !== undefined && Number(rule.delayMs) > 0) {
+      const cancelled = await delayWithCancel(Number(rule.delayMs), request.args?._cancel_file);
+      if (cancelled) {
+        log(`脚本延时被取消文件中止：op=${request.op}`);
+        return {
+          id: request.id, ok: false, cancelled: true, matched: false, polls: 0, elapsed_ms: 0,
+          error: { code: 'cancelled', message: 'fake engine: cancelled by cancel file' },
+        };
+      }
+    }
+    if (rule.action === 'timeout' || rule.noReply === true) {
+      log(`脚本故障注入：op=${request.op} 故意不响应`);
+      return { __noReply: true };
+    }
+    if (rule.afterDelayDefault === true) return undefined;
+    return materializeScriptResponse(rule, request);
+  }
+  return undefined;
+}
+
 function handle(request) {
   const id = request?.id;
   const op = request?.op;
@@ -680,7 +1053,11 @@ function handle(request) {
           blocked_titles: [],
           blocked_classes: [],
         },
-        capabilities: ['see', 'act', 'wait', 'probe', 'vis', 'memory', 'hear'],
+        capabilities: ['see', 'act', 'wait', 'probe', 'vis', 'memory', 'hear', 'overlay', 'control', 'live'],
+        speed: 'default',
+        live: true,
+        overlay: true,
+        takeover: true,
       };
     case 'see':
       return seePayload(id, args);
@@ -690,6 +1067,16 @@ function handle(request) {
       return probePayload(id, args);
     case 'wait':
       return waitPayload(id, args);
+    case 'overlay':
+      return overlayPayload(id, args);
+    case 'control':
+      return controlPayload(id, args);
+    case '__event__': {
+      const evt = { event: args?.event ?? 'stop_button', ts: Date.now() };
+      if (args?.action) evt.action = args.action;
+      process.stdout.write(`${JSON.stringify(evt)}\n`);
+      return { id, ok: true };
+    }
     case 'vis': {
       const action = args.action;
       if (!['on', 'off', 'status'].includes(action)) {
@@ -792,7 +1179,36 @@ rl.on('line', (line) => {
       process.stdout.write(`${JSON.stringify({ id: request.id, ok: true, data: big })}\n`);
       return;
     }
-    const message = handle(request);
+    if (request?.op === '__script__') {
+      const nextScript = request.args?.script && typeof request.args.script === 'object'
+        ? request.args.script
+        : { rules: [], windowsQueue: null };
+      writeJsonSafe(scriptFile, nextScript);
+      if (request.args?.keepCounters !== true) {
+        writeJsonSafe(scriptCounterFile, { op: {}, index: {} });
+      }
+      send({ id: request.id, ok: true, script_path: scriptFile });
+      return;
+    }
+    if (request?.op === '__requests__') {
+      let items = [];
+      try {
+        items = fs.readFileSync(requestLogFile, 'utf8')
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => JSON.parse(line))
+          .filter((r) => r.op !== '__requests__' && r.op !== '__script__' && r.op !== 'hello');
+      } catch {
+        items = [];
+      }
+      send({ id: request.id, ok: true, requests: items, count: items.length, engine_pid: process.pid });
+      return;
+    }
+    recordRequest(request);
+    const counters = bumpCounters(request);
+    const scripted = await applyScriptRule(request, counters);
+    if (scripted?.__noReply) return;
+    const message = scripted ?? handle(request);
     if (message) send(message);
     if (request?.op === 'shutdown') {
       rl.close();

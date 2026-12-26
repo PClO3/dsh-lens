@@ -421,6 +421,8 @@ class HotCache:
         self._analyzing = None        # {"seq","epoch","key"}
         self._latest = {"seq": 0, "epoch": 0, "key": None, "matched": False, "at": 0.0}
         self._latest_frame_ref = None
+        self._last_grab_frame = None
+        self._last_grab_at = None
         self._grab_seq = 0
 
         self._main_active = 0
@@ -513,6 +515,8 @@ class HotCache:
             threads = list(self._threads)
             self._pending = None
             self._latest_frame_ref = None
+            self._last_grab_frame = None
+            self._last_grab_at = None
             self._delivered = None
             old = self._detach_entry_locked()
         for t in threads:
@@ -548,6 +552,8 @@ class HotCache:
             self._latest = {"seq": self._grab_seq, "epoch": self._profile_epoch,
                             "key": None, "matched": False, "at": 0.0}
             self._latest_frame_ref = None
+            self._last_grab_frame = None
+            self._last_grab_at = None
             self._wake.set()
             self._analyze_event.set()
             self._cond.notify_all()
@@ -1279,6 +1285,8 @@ class HotCache:
                 "seq": seq, "epoch": epoch, "key": profile["key"],
                 "matched": bool(matched), "at": now,
             }
+            self._last_grab_frame = frame
+            self._last_grab_at = now
             # 只在需要时保留最新帧引用（供 _run_analysis 判断安装条目时最新帧是否仍一致）
             self._latest_frame_ref = frame if (not matched or analyzing_frame is not None) else None
             if matched:
@@ -1541,6 +1549,41 @@ class HotCache:
                 return False
             age_ms = max(0.0, (now - float(latest.get("at") or 0.0)) * 1000.0)
             return age_ms <= float(self.cfg.get("fresh_max_age_ms", 80))
+
+    def latest_frame(self, max_age_ms=800):
+        """最近一次后台捕获的帧（供动作前状态/变化摘要复用，不额外抓屏）。"""
+        with self._lock:
+            frame = self._last_grab_frame
+            at = self._last_grab_at
+        if frame is None or getattr(frame, "image", None) is None or at is None:
+            return None
+        age_ms = (self._clock() - at) * 1000.0
+        if max_age_ms is not None and age_ms > float(max_age_ms):
+            return None
+        return {
+            "image": frame.image,
+            "window": frame.window,
+            "screen_rect": dict(frame.screen_rect or {}),
+            "age_ms": int(round(age_ms)),
+        }
+
+    def is_capturing(self) -> bool:
+        """后台 watcher 此刻是否真的在抓帧（活帧缓冲据此让位，避免双份整屏抓取）。"""
+        with self._lock:
+            if not self._enabled or self._stopped or not self._started:
+                return False
+            if self._profile is None or self._main_active > 0:
+                return False
+            now = self._clock()
+            if now < self._backoff_until:
+                return False
+            active_ttl = float(self.cfg.get("active_ttl_ms", 20000) or 0)
+            if active_ttl > 0 and (now - self._last_used) * 1000.0 > active_ttl:
+                return False
+            norm = self._profile.get("norm")
+            if norm is not None and cold_reason(norm) is not None:
+                return False
+            return True
 
     def stats(self) -> dict:
         with self._lock:

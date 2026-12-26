@@ -1,0 +1,506 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "lens-flow manifest (.lens/flows/<name>.json)",
+  "description": "放权2.0 流程工具通用框架 · 清单结构（JSON Schema draft 2020-12）。只覆盖可用本 schema 关键字表达的结构约束；其余由 validateFlowSemantics()（对应 lib/flowSchema.js 的 validateFlow）负责。语义规则口径（定稿 2026-12-25 第三轮修订 R-34/R-36/R-37 同步）：name==文件名；example 过 params 且紧凑 ≤60；拼装描述 ≤200 硬顶（description ≤110 + `；例 ` 3 + example 紧凑 ≤60 + `；` 1 + 轻标 ≤12 = 公式最大 186 字符；拼装公式 description + \"；例 \" + JSON.stringify(example) + \"；\" + 轻标；非外发 [流程 v<N>]、外发 [流程 v<N>｜外发]）；risk 下界（含 key 归一化主键=enter、type 后任意 key 或 click 族 click/double_click/right_click、read ⇔ 无 do）违规统一报 E_RISK、path:\"risk\"（不用 E_RISK_LOWER，不指到 steps[i].do）；scenario.process 强制（所有含 do 的流程）；confirm_mode/confirm_first_n 出现条件；expect_ms/on_fail 条件；占位符白名单/转义/声明（`{{{{` 转义仅在白名单字段有效：do.text/do.find、when.text、matcher.title_contains、expect 四值；非白名单字段含 `{{` 一律报错；实参按字面插入不二次扫描）；key 热键黑名单；focus_window 报 E_DO；入口一次性全步替换预检（§3.5；超限/控制字符 → bad_args 零动作）等。详见 README.md。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name",
+    "version",
+    "description",
+    "example",
+    "risk",
+    "scenario",
+    "params",
+    "steps"
+  ],
+  "properties": {
+    "name": {
+      "$ref": "#/$defs/flowName"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 999
+    },
+    "description": {
+      "$ref": "#/$defs/description"
+    },
+    "example": {
+      "type": "object"
+    },
+    "risk": {
+      "$ref": "#/$defs/risk"
+    },
+    "confirm_mode": {
+      "$ref": "#/$defs/confirmMode"
+    },
+    "confirm_first_n": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10
+    },
+    "scenario": {
+      "$ref": "#/$defs/scenario"
+    },
+    "params": {
+      "$ref": "#/$defs/paramsSchema"
+    },
+    "timeout_ms": {
+      "type": "integer",
+      "minimum": 10000,
+      "maximum": 180000
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 12,
+      "items": {
+        "$ref": "#/$defs/step"
+      }
+    }
+  },
+  "$defs": {
+    "flowName": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,23}$"
+    },
+    "risk": {
+      "description": "risk 下界违规统一报 E_RISK、path:\"risk\"（定稿 §5.1；不用 E_RISK_LOWER，不指到 steps[i].do）",
+      "enum": [
+        "read",
+        "local_write",
+        "external_effect"
+      ]
+    },
+    "confirmMode": {
+      "enum": [
+        "every",
+        "first_n",
+        "auto"
+      ]
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 110,
+      "pattern": "^(?!\\[)((?!\\{\\{)[\\s\\S])*$"
+    },
+    "literal60": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 60,
+      "pattern": "^((?!\\{\\{)[\\s\\S])*$"
+    },
+    "scenario": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title_contains": {
+          "$ref": "#/$defs/literal60"
+        },
+        "process": {
+          "$ref": "#/$defs/literal60"
+        },
+        "class": {
+          "$ref": "#/$defs/literal60"
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "title_contains"
+          ]
+        },
+        {
+          "required": [
+            "process"
+          ]
+        },
+        {
+          "required": [
+            "class"
+          ]
+        }
+      ]
+    },
+    "paramsSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "properties",
+        "required",
+        "additionalProperties"
+      ],
+      "properties": {
+        "type": {
+          "const": "object"
+        },
+        "properties": {
+          "type": "object"
+        },
+        "required": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": {
+          "const": false
+        }
+      }
+    },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "do": {
+          "$ref": "#/$defs/do"
+        },
+        "when": {
+          "$ref": "#/$defs/when"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "expect_ms": {
+          "type": "integer",
+          "minimum": 300,
+          "maximum": 15000
+        },
+        "on_fail": {
+          "enum": [
+            "abort",
+            "continue"
+          ]
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "do"
+          ]
+        },
+        {
+          "required": [
+            "expect"
+          ]
+        }
+      ]
+    },
+    "do": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/doClick"
+        },
+        {
+          "$ref": "#/$defs/doType"
+        },
+        {
+          "$ref": "#/$defs/doKey"
+        },
+        {
+          "$ref": "#/$defs/doScroll"
+        }
+      ]
+    },
+    "doClick": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "find"
+      ],
+      "properties": {
+        "action": {
+          "enum": [
+            "click",
+            "double_click",
+            "right_click"
+          ]
+        },
+        "find": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        }
+      }
+    },
+    "doType": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "text"
+      ],
+      "properties": {
+        "action": {
+          "const": "type"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "replace": {
+          "type": "boolean"
+        }
+      }
+    },
+    "doKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "key"
+      ],
+      "properties": {
+        "action": {
+          "const": "key"
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^((?!\\{\\{)[\\s\\S])*$"
+        }
+      }
+    },
+    "doScroll": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "find"
+      ],
+      "properties": {
+        "action": {
+          "const": "scroll"
+        },
+        "find": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "amount": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "direction": {
+          "enum": [
+            "up",
+            "down"
+          ]
+        }
+      }
+    },
+    "when": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/whenParamEquals"
+        },
+        {
+          "$ref": "#/$defs/whenParamIn"
+        },
+        {
+          "$ref": "#/$defs/whenWindow"
+        },
+        {
+          "$ref": "#/$defs/whenForeground"
+        },
+        {
+          "$ref": "#/$defs/whenText"
+        }
+      ]
+    },
+    "whenParamEquals": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "param",
+        "equals"
+      ],
+      "properties": {
+        "param": {
+          "type": "string",
+          "minLength": 1
+        },
+        "equals": {
+          "type": [
+            "string",
+            "number",
+            "boolean"
+          ]
+        }
+      }
+    },
+    "whenParamIn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "param",
+        "in"
+      ],
+      "properties": {
+        "param": {
+          "type": "string",
+          "minLength": 1
+        },
+        "in": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          }
+        }
+      }
+    },
+    "whenWindow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "window"
+      ],
+      "properties": {
+        "window": {
+          "$ref": "#/$defs/matcher"
+        },
+        "state": {
+          "enum": [
+            "appear",
+            "gone"
+          ]
+        }
+      }
+    },
+    "whenForeground": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "foreground"
+      ],
+      "properties": {
+        "foreground": {
+          "$ref": "#/$defs/matcher"
+        }
+      }
+    },
+    "whenText": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text"
+      ],
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "state": {
+          "enum": [
+            "appear",
+            "gone"
+          ]
+        }
+      }
+    },
+    "matcher": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title_contains": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "process": {
+          "$ref": "#/$defs/literal60"
+        },
+        "class": {
+          "$ref": "#/$defs/literal60"
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "title_contains"
+          ]
+        },
+        {
+          "required": [
+            "process"
+          ]
+        },
+        {
+          "required": [
+            "class"
+          ]
+        }
+      ]
+    },
+    "expectText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "expect": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "text"
+          ],
+          "properties": {
+            "text": {
+              "$ref": "#/$defs/expectText"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "text_gone"
+          ],
+          "properties": {
+            "text_gone": {
+              "$ref": "#/$defs/expectText"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "window"
+          ],
+          "properties": {
+            "window": {
+              "$ref": "#/$defs/expectText"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "window_gone"
+          ],
+          "properties": {
+            "window_gone": {
+              "$ref": "#/$defs/expectText"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

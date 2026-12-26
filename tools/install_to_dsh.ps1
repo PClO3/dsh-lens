@@ -1,9 +1,9 @@
-﻿# dsh-cu-lens 安装脚本（可回滚）
+﻿# dsh-lens 安装脚本（可回滚）
 #
 # 做的事：
 #   1) 确认 DSH 没在运行、目标插件目录不存在、DSH runtime python 存在；
 #   2) 备份 profile 补丁到 cordis.patch.yml.bak-<时间戳>；
-#   3) 把插件目录复制到 <DSH_HOME>\plugins\dsh-cu-lens（排除缓存、测试与隐藏目录）；
+#   3) 把插件目录复制到 <DSH_HOME>\plugins\dsh-lens（排除缓存、测试与隐藏目录）；
 #   4) 在 profiles\desktop\cordis.patch.yml 的 computer-use 预设末尾追加 cu-lens 条目；
 #   5) 写后校验；失败时提示用备份恢复。
 #
@@ -11,7 +11,7 @@
 #   powershell -ExecutionPolicy Bypass -File tools\install_to_dsh.ps1
 # 回滚：
 #   Copy-Item "<DSH_HOME>\profiles\desktop\cordis.patch.yml.bak-<时间戳>" "<DSH_HOME>\profiles\desktop\cordis.patch.yml" -Force
-#   Remove-Item "<DSH_HOME>\plugins\dsh-cu-lens" -Recurse -Force
+#   Remove-Item "<DSH_HOME>\plugins\dsh-lens" -Recurse -Force
 #
 param(
   [string]$Source = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path,
@@ -38,7 +38,7 @@ if (-not (Test-Path $Source)) { Fail "插件源目录不存在：$Source" }
 if (-not (Test-Path $PythonPath)) { Fail "DSH runtime Python 不存在：$PythonPath" }
 
 $plugins = Join-Path $DshHome 'plugins'
-$dest = Join-Path $plugins 'dsh-cu-lens'
+$dest = Join-Path $plugins 'dsh-lens'
 $patch = Join-Path $DshHome 'profiles\desktop\cordis.patch.yml'
 if (-not (Test-Path $plugins)) { Fail "找不到插件目录：$plugins" }
 if (-not (Test-Path $patch)) { Fail "找不到 profile 补丁：$patch" }
@@ -80,7 +80,7 @@ Add-Content -Path $patch -Value $block -Encoding utf8
 
 # 5) 写后校验
 $new = Get-Content $patch -Raw
-if ($new -notmatch 'id: cu-lens' -or $new -notmatch 'dsh-cu-lens/index.js') {
+if ($new -notmatch 'id: cu-lens' -or $new -notmatch 'dsh-lens/index.js') {
   Fail "写入后校验失败。用备份恢复：$backup，并删除 $dest"
 }
 Write-Host "已追加 preset 条目：cu-lens"

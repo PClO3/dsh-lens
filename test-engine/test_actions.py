@@ -17,6 +17,8 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -1151,6 +1153,297 @@ class TestActionsExpect(BaseCase):
         self.assertFalse(payload["expect"]["ok"])
         self.assertTrue(payload["expect"]["timeout"])
         self.assertEqual(payload["expect"]["condition"], "all")
+
+
+class FakeTakeover:
+    """test double for takeover.TakeoverController (v1.10.0)."""
+
+    def __init__(self):
+        self.enabled = True
+        self.paused = False
+        self.kind = None
+        self.reason = None
+        self.seq = 0
+
+    def is_paused(self):
+        return self.paused
+
+    def mark(self):
+        return self.seq
+
+    def activity_since(self, seq):
+        return self.seq > seq
+
+    def cancel_check(self, seq):
+        return lambda: self.paused or self.seq > seq
+
+    def note_user_activity(self, reason=None):
+        self.paused = True
+        self.kind = "took_over"
+        self.reason = reason or "用户已接管"
+        return self.status()
+
+    def pause(self, reason="x", kind="panic"):
+        self.paused = True
+        self.kind = kind
+        self.reason = reason
+        return self.status()
+
+    def status(self):
+        return {"paused": self.paused, "kind": self.kind, "reason": self.reason,
+                "enabled": True}
+
+
+class TestActionsTakeover(BaseCase):
+    def test_batch_aborts_after_user_input_and_pauses(self):
+        tk = FakeTakeover()
+
+        class TriggerClickInput(input_mod.FakeInput):
+            def click(self, x, y):
+                result = super().click(x, y)
+                tk.seq += 1
+                return result
+
+        inp = TriggerClickInput()
+        ctx = self.ctx(inp=inp, vis_enabled=False)
+        ctx.takeover = tk
+        payload = actions_mod.run(ctx, {
+            "actions": [{"action": "click", "x": 100, "y": 200},
+                        {"action": "click", "x": 300, "y": 400}],
+            "settle_ms": 0,
+        })
+        self.assertFalse(payload["ok"])
+        self.assertTrue(payload.get("took_over"))
+        self.assertTrue(payload.get("paused"))
+        self.assertEqual(payload["error"]["code"], "user_paused")
+        self.assertEqual(payload["error"]["detail"]["reason"], "took_over")
+        self.assertTrue(payload["results"][0]["ok"])
+        self.assertTrue(payload["results"][1].get("skipped"))
+        self.assertTrue(payload["results"][1].get("refused") is not True)
+        self.assertEqual(len(inp.events), 1, "第二条动作不应发送任何事件")
+        self.assertTrue(tk.paused)
+        self.assertEqual(tk.kind, "took_over")
+
+        # 暂停状态下再调用 act：直接 user_paused，不产生新事件
+        payload2 = actions_mod.run(ctx, {
+            "actions": [{"action": "click", "x": 500, "y": 500}],
+            "settle_ms": 0,
+        })
+        self.assertFalse(payload2["ok"])
+        self.assertTrue(payload2.get("paused"))
+        self.assertEqual(payload2["error"]["code"], "user_paused")
+        self.assertEqual(payload2["results"], [])
+        self.assertEqual(len(inp.events), 1)
+
+    def test_drag_cancel_on_takeover_is_not_refused(self):
+        tk = FakeTakeover()
+
+        class TriggerDragInput(input_mod.FakeInput):
+            def drag(self, x1, y1, x2, y2, duration_ms=300, pre_drop=None,
+                     cancel_check=None):
+                tk.seq += 1
+                return super().drag(x1, y1, x2, y2, duration_ms=duration_ms,
+                                    pre_drop=pre_drop, cancel_check=cancel_check)
+
+        inp = TriggerDragInput()
+        ctx = self.ctx(inp=inp, vis_enabled=False)
+        ctx.takeover = tk
+        payload = actions_mod.run(ctx, {
+            "actions": [{"action": "drag", "from": {"x": 10, "y": 10},
+                         "to": {"x": 80, "y": 80}}],
+            "settle_ms": 0,
+        })
+        self.assertFalse(payload["ok"])
+        self.assertTrue(payload.get("took_over"))
+        result = payload["results"][0]
+        self.assertFalse(result["ok"])
+        self.assertFalse(result.get("refused"), "接管取消不是护栏拒绝")
+        self.assertEqual(result["error"]["code"], "user_paused")
+        self.assertEqual(result["error"]["detail"]["reason"], "took_over")
+        self.assertFalse(any(e.get("type") == "drag" for e in inp.events),
+                         "取消的拖拽不应记录完成事件")
+
+    def test_paused_blocks_act_even_when_takeover_detection_off(self):
+        """停止按钮/急停的暂停在 takeover.enabled=False（默认）时也必须生效。"""
+        tk = FakeTakeover()
+        tk.enabled = False
+        tk.pause("用户按了屏上停止按钮", kind="panic")
+        inp = input_mod.FakeInput()
+        ctx = self.ctx(inp=inp, vis_enabled=False)
+        ctx.takeover = tk
+        payload = actions_mod.run(ctx, {
+            "actions": [{"action": "click", "x": 10, "y": 20}],
+            "settle_ms": 0,
+        })
+        self.assertFalse(payload["ok"])
+        self.assertTrue(payload.get("paused"))
+        self.assertEqual(payload["error"]["code"], "user_paused")
+        self.assertEqual(payload["error"]["detail"]["reason"], "panic")
+        self.assertEqual(payload["results"], [])
+        self.assertEqual(inp.events, [], "暂停中不应发送任何键鼠事件")
+
+    def test_expect_poll_aborts_when_user_input_arrives(self):
+        tk = FakeTakeover()
+        ctx = self.ctx(inp=input_mod.FakeInput(), vis_enabled=False)
+        ctx.takeover = tk
+        missing = self.tmp / "never-appears.txt"
+        timer = threading.Timer(0.08, lambda: setattr(tk, "seq", tk.seq + 1))
+        timer.start()
+        started = time.monotonic()
+        try:
+            payload = actions_mod.run(ctx, {
+                "actions": [{"action": "click", "x": 100, "y": 200}],
+                "expect": {"file": {"path": str(missing), "state": "appear"},
+                           "timeout_ms": 1500, "interval_ms": 100},
+                "settle_ms": 0,
+            })
+        finally:
+            timer.cancel()
+        elapsed_ms = (time.monotonic() - started) * 1000
+        self.assertFalse(payload["ok"])
+        self.assertTrue(payload.get("took_over"))
+        self.assertTrue(payload.get("paused"))
+        self.assertEqual(payload["error"]["code"], "user_paused")
+        self.assertEqual(payload["results"][0]["ok"], True)
+        expect = payload["results"][0]["expect"]
+        self.assertFalse(expect["ok"])
+        self.assertTrue(expect.get("cancelled"), expect)
+        self.assertLess(elapsed_ms, 900, "expect 轮询应在用户输入后尽快退出")
+        self.assertTrue(tk.paused)
+
+    def test_request_cancel_file_before_batch_skips_all_without_pausing(self):
+        tk = FakeTakeover()
+        inp = input_mod.FakeInput()
+        ctx = self.ctx(inp=inp, vis_enabled=False)
+        ctx.takeover = tk
+        cancel = self.tmp / "cancel-now.flag"
+        cancel.write_text("cancel", encoding="utf-8")
+        payload = actions_mod.run(ctx, {
+            "actions": [{"action": "click", "x": 10, "y": 20},
+                        {"action": "click", "x": 30, "y": 40}],
+            "settle_ms": 0,
+            "_cancel_file": str(cancel),
+        })
+        self.assertFalse(payload["ok"])
+        self.assertTrue(payload.get("cancelled"))
+        self.assertTrue(payload.get("stopped"))
+        self.assertIsNone(payload.get("paused"))
+        self.assertIsNone(payload.get("took_over"))
+        self.assertEqual(payload["error"]["code"], "cancelled")
+        self.assertEqual(len(payload["results"]), 2)
+        self.assertTrue(all(item.get("skipped") for item in payload["results"]))
+        self.assertTrue(all("取消" in item.get("reason", "") for item in payload["results"]))
+        self.assertEqual(inp.events, [], "取消后不应发送任何键鼠事件")
+        self.assertFalse(tk.paused, "调用方取消不应冻结接管状态")
+
+    def test_request_cancel_file_during_expect_stops_without_pausing(self):
+        tk = FakeTakeover()
+        ctx = self.ctx(inp=input_mod.FakeInput(), vis_enabled=False)
+        ctx.takeover = tk
+        cancel = self.tmp / "cancel-expect.flag"
+        missing = self.tmp / "never-appears.txt"
+        timer = threading.Timer(0.08, lambda: cancel.write_text("cancel", encoding="utf-8"))
+        timer.start()
+        started = time.monotonic()
+        try:
+            payload = actions_mod.run(ctx, {
+                "actions": [{"action": "click", "x": 100, "y": 200}],
+                "expect": {"file": {"path": str(missing), "state": "appear"},
+                           "timeout_ms": 1500, "interval_ms": 100},
+                "settle_ms": 0,
+                "_cancel_file": str(cancel),
+            })
+        finally:
+            timer.cancel()
+        elapsed_ms = (time.monotonic() - started) * 1000
+        self.assertFalse(payload["ok"])
+        self.assertTrue(payload.get("cancelled"))
+        self.assertTrue(payload.get("stopped"))
+        self.assertIsNone(payload.get("paused"))
+        self.assertIsNone(payload.get("took_over"))
+        self.assertEqual(payload["error"]["code"], "cancelled")
+        self.assertTrue(payload["results"][0]["ok"])
+        expect = payload["results"][0]["expect"]
+        self.assertTrue(expect.get("cancelled"), expect)
+        self.assertEqual(expect.get("reason"), "cancelled")
+        self.assertLess(elapsed_ms, 900, "expect 轮询应在取消文件出现后尽快退出")
+        self.assertFalse(tk.paused, "调用方取消不应冻结接管状态")
+
+    def test_request_cancel_file_during_drag_not_treated_as_takeover(self):
+        tk = FakeTakeover()
+        cancel = self.tmp / "cancel-drag.flag"
+
+        class CancelDragInput(input_mod.FakeInput):
+            def drag(self, x1, y1, x2, y2, duration_ms=300, pre_drop=None,
+                     cancel_check=None):
+                cancel.write_text("cancel", encoding="utf-8")
+                return super().drag(x1, y1, x2, y2, duration_ms=duration_ms,
+                                    pre_drop=pre_drop, cancel_check=cancel_check)
+
+        inp = CancelDragInput()
+        ctx = self.ctx(inp=inp, vis_enabled=False)
+        ctx.takeover = tk
+        payload = actions_mod.run(ctx, {
+            "actions": [{"action": "drag", "from": {"x": 10, "y": 10},
+                         "to": {"x": 80, "y": 80}}],
+            "settle_ms": 0,
+            "_cancel_file": str(cancel),
+        })
+        self.assertFalse(payload["ok"])
+        self.assertTrue(payload.get("cancelled"))
+        self.assertTrue(payload.get("stopped"))
+        self.assertIsNone(payload.get("paused"))
+        self.assertIsNone(payload.get("took_over"))
+        self.assertEqual(payload["error"]["code"], "cancelled")
+        result = payload["results"][0]
+        self.assertFalse(result["ok"])
+        self.assertFalse(result.get("refused"), "调用方取消不是护栏拒绝")
+        self.assertFalse(any(e.get("type") == "drag" for e in inp.events),
+                         "取消的拖拽不应记录完成事件")
+        self.assertFalse(tk.paused, "调用方取消不应冻结接管状态")
+
+    def test_post_capture_passes_marks_and_uses_hot_frame_for_diff(self):
+        from PIL import Image
+
+        ctx = self.ctx(vis_enabled=False)
+        after_png = self.tmp / "after.png"
+        Image.new("RGB", (8, 8), (255, 255, 255)).save(after_png)
+        pre_img = Image.new("RGB", (8, 8), (0, 0, 0))
+        seen = {}
+
+        class FakeHot:
+            def latest_frame(self, max_age_ms=None):
+                seen["hot_max_age"] = max_age_ms
+                return {"image": pre_img, "window": {"hwnd": 11, "title": "T", "process": "p"}}
+
+        ctx.hot = FakeHot()
+
+        def see_fn(args):
+            seen["args"] = dict(args)
+            ctx.last_shot = {"shot": 12, "raw_path": str(after_png)}
+            return {
+                "shot": 12, "image": {"width": 8, "height": 8},
+                "window": {"hwnd": 11, "title": "T", "process": "p"},
+                "controls": [{"mark": 1}], "texts": [], "marks": [{"mark": 1}],
+                "ocr": {"ok": True, "lines": 0},
+            }
+
+        ctx.see_fn = see_fn
+        payload = actions_mod.run(ctx, {
+            "actions": [{"action": "move", "x": 100, "y": 200}],
+            "settle_ms": 0,
+        })
+        self.assertTrue(payload["ok"], payload)
+        self.assertTrue(seen["args"].get("marks"), "post 分析必须带编号/控件（marks=True）")
+        self.assertGreater(seen["args"].get("settle_ms", 0), 0, "无活帧时要走 settle 等待")
+        self.assertEqual(seen["hot_max_age"], 800)
+        self.assertIsNotNone(payload.get("post"))
+        summary = payload["change_summary"]
+        self.assertTrue(summary["changed"], summary)
+        self.assertIsNotNone(summary["before_window"])
+        self.assertEqual(summary["after_window"]["title"], "T")
+        self.assertEqual(summary["focus_changed"], False)
+        self.assertEqual(len(ctx.vis_mod.diff_calls), 1)
 
 
 if __name__ == "__main__":

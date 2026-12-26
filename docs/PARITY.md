@@ -1,7 +1,7 @@
-# 能力对标：dsh-cu-lens vs dsh-cu-n1
+# 能力对标：dsh-lens vs dsh-cu-n1
 
 > 结论先说：**两条路线互补，不是谁替代谁。**
-> `dsh-cu-lens` 用像素 + Windows OCR + CV，强在「屏幕上长什么样就点什么样」；
+> `dsh-lens` 用像素 + Windows OCR + CV，强在「屏幕上长什么样就点什么样」；
 > `dsh-cu-n1` 走 UIA，强在「语义精确、能枚举元素与后台/视口外目标」。
 > 两边都装、按任务选路线，是合理用法。
 
@@ -14,7 +14,7 @@
 
 ## 2. 方法差异
 
-| 维度 | dsh-cu-n1（UIA 路线） | dsh-cu-lens（视觉/OCR 路线） |
+| 维度 | dsh-cu-n1（UIA 路线） | dsh-lens（视觉/OCR 路线） |
 |---|---|---|
 | 主要信息源 | 可访问性树（UIA） | 屏幕像素 + Windows OCR + 经典 CV |
 | 目标从哪来 | 可访问性元素的名称、角色、位置 | OCR 文本行/词 + CV 控件候选框 |

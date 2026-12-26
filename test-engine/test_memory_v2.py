@@ -1,4 +1,4 @@
-"""dsh-cu-lens · Lens Memory v2 引擎单测（memcore）。
+"""dsh-lens · Lens Memory v2 引擎单测（memcore）。
 
 覆盖：8 种 kind 与校验、activity 有效期、状态推导（active/stale/expired/retired）、
 topic 自动取代、文本合并、supersedes、敏感文本拒绝、v1 升级与 maintain、
@@ -12,7 +12,7 @@ valid_from、敏感词上下文匹配与裸词告警、POSIX 0600。
 约束：不启动 GUI、不发真实键鼠、不联网、不装包；全部用临时目录 + 固定时钟。
 运行：
 
-    cd dsh-cu-lens
+    cd dsh-lens
     python -m unittest discover -s test-engine -p "test_*.py"
 """
 

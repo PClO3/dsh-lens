@@ -1,4 +1,4 @@
-"""dsh-cu-lens · 观测层测试（wait / vis / probe / memory）。
+"""dsh-lens · 观测层测试（wait / vis / probe / memory）。
 
 约束：不启动 GUI、不发真实键鼠、不联网、不装包。
 依赖模块（capture / ocr_client / win32 / find / cv）用假模块注入，不碰真实桌面；
@@ -15,6 +15,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -634,6 +635,40 @@ class WaitTest(unittest.TestCase):
         self.assertEqual(result["polls"], 0)
         self.assertGreaterEqual(took_ms, 30)
         self.assertEqual(result["detail"]["condition"], "time")
+
+    def test_request_cancel_file_stops_time_wait_quickly(self):
+        cancel = self.home / "cancel-wait.flag"
+        timer = threading.Timer(0.08, lambda: cancel.write_text("cancel", encoding="utf-8"))
+        timer.start()
+        started = time.monotonic()
+        try:
+            result = wait.run(self.ctx, {
+                "condition": "time", "timeout_ms": 5000,
+                "_cancel_file": str(cancel),
+            })
+        finally:
+            timer.cancel()
+        elapsed_ms = (time.monotonic() - started) * 1000
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["cancelled"])
+        self.assertFalse(result["matched"])
+        self.assertEqual(result["error"]["code"], "cancelled")
+        self.assertNotIn("paused", result)
+        self.assertNotIn("took_over", result)
+        self.assertLess(elapsed_ms, 1000, "取消文件出现后应很快退出，不能等满 5 秒")
+
+    def test_request_cancel_file_checked_before_poll(self):
+        cancel = self.home / "cancel-now.flag"
+        cancel.write_text("cancel", encoding="utf-8")
+        result = wait.run(self.ctx, {
+            "condition": "file", "path": str(self.home / "never.txt"),
+            "file_state": "appear", "timeout_ms": 5000, "interval_ms": 300,
+            "_cancel_file": str(cancel),
+        })
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["cancelled"])
+        self.assertEqual(result["error"]["code"], "cancelled")
+        self.assertEqual(result["polls"], 0)
 
     def test_timeout_ms_is_required_and_bounded(self):
         for args in (

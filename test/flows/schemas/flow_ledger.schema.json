@@ -1,0 +1,301 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "lens-flow ledger (<home>/flows/<wsKey>.json)",
+  "description": "放权2.0 流程工具通用框架 · 审批/统计账本（<home> = %USERPROFILE%\\.dsh\\storages\\cu-lens；wsKey = sha256(规范化工作区绝对路径).slice(0,16)）。draft 状态只在 _drafts/，不进账本。flows 的键为流程名（^[a-z][a-z0-9_]{0,23}$，本 schema 无法约束 map 键，由 check_examples.mjs 的账本语义校验补查；插件侧由 flowLedger.js 校验）。与定稿 2026-12-25 第三轮修订同步：confirm_mode / confirm_first_n 仅 risk=external_effect 流程有值（枚举 every|first_n|auto；非外发记 null 或省略，R-09/D2-10-1）；locked_reason ∈ unknown|inflight（可选/null）；stale_reason ∈ gate_block（可选/null）；history[].reason ∈ install|reapprove|rollback|superseded（R-06/D2-6）。计数口径（§6.6 / §7.1）：runs = 进入执行器并得到运行时结果的次数（执行前拒绝不计；每次 run 记 1）；ok = outcome=ok 的次数；fail = runs − ok；gate_block（scope_* 非 unknown 分支）/ paused_abort（user_paused/interrupted/运行中 cancelled/busy）/ unknown（外发锁）为三类子计数，按 §7.1 各行口径累加，与 fail 不严格互斥（允许重叠）；state.needs_reapproval 原因码：flow_hash_changed（文件 sha 不符）/ not_approved（无审批记录）/ manifest_missing（账本有审批记录但 flows/<name>.json 已缺失，无文件可就地重审、走草稿 install）。可选字段（可省略或 null）：confirm_mode、confirm_first_n、last_used_at、last_ok_at、last_run_steps、locked_at、locked_reason、stale_reason、retired_at、state_changed_at；其余字段必填，last_error / last_success 可为 null。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "ws_key",
+    "updated_at",
+    "flows"
+  ],
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "ws_key": {
+      "$ref": "#/$defs/hex16"
+    },
+    "updated_at": {
+      "$ref": "#/$defs/epochMs"
+    },
+    "flows": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/flowEntry"
+      }
+    }
+  },
+  "$defs": {
+    "hex16": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{16}$"
+    },
+    "hex64": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "epochMs": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "state": {
+      "description": "8 状态（不含 draft）。needs_reapproval 原因码（status 显示）：flow_hash_changed（flows/<name>.json 被改动，sha 不符）/ not_approved（无对应审批记录）/ manifest_missing（账本有审批记录但 flows/<name>.json 已缺失）；manifest_missing 无文件可就地重审，走草稿 install。",
+      "enum": [
+        "active",
+        "needs_reapproval",
+        "hidden",
+        "stale",
+        "retire_recommended",
+        "disabled_failed",
+        "locked",
+        "retired"
+      ]
+    },
+    "confirmMode": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "every",
+        "first_n",
+        "auto",
+        null
+      ]
+    },
+    "lockedReason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "unknown",
+        "inflight",
+        null
+      ]
+    },
+    "staleReason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "gate_block",
+        null
+      ]
+    },
+    "historyReason": {
+      "enum": [
+        "install",
+        "reapprove",
+        "rollback",
+        "superseded"
+      ]
+    },
+    "flowEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "version",
+        "approved_sha256",
+        "approved_at",
+        "installed_at",
+        "confirmed_runs",
+        "runs",
+        "ok",
+        "fail",
+        "gate_block",
+        "paused_abort",
+        "unknown",
+        "trials",
+        "consecutive_fail",
+        "consecutive_gate_block",
+        "env_fails",
+        "unknown_count",
+        "last_error",
+        "last_success",
+        "history"
+      ],
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/state"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999
+        },
+        "approved_sha256": {
+          "$ref": "#/$defs/hex64"
+        },
+        "approved_at": {
+          "$ref": "#/$defs/epochMs"
+        },
+        "installed_at": {
+          "$ref": "#/$defs/epochMs"
+        },
+        "last_used_at": {
+          "$ref": "#/$defs/epochMs"
+        },
+        "last_ok_at": {
+          "$ref": "#/$defs/epochMs"
+        },
+        "confirm_mode": {
+          "$ref": "#/$defs/confirmMode"
+        },
+        "confirm_first_n": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 10
+        },
+        "confirmed_runs": {
+          "$ref": "#/$defs/count"
+        },
+        "runs": {
+          "description": "进入执行器并得到运行时结果的次数（执行前拒绝不计；每次 run 记 1）",
+          "$ref": "#/$defs/count"
+        },
+        "ok": {
+          "description": "outcome=ok 的次数",
+          "$ref": "#/$defs/count"
+        },
+        "fail": {
+          "description": "fail = runs − ok（运行时失败次数，含 unknown 锁）",
+          "$ref": "#/$defs/count"
+        },
+        "gate_block": {
+          "description": "子计数：scope_* 非 unknown 分支累加（按 §7.1 各行口径，与 fail 不严格互斥）",
+          "$ref": "#/$defs/count"
+        },
+        "paused_abort": {
+          "description": "子计数：user_paused/interrupted/运行中 cancelled/busy 累加（按 §7.1 各行口径，与 fail 不严格互斥）",
+          "$ref": "#/$defs/count"
+        },
+        "unknown": {
+          "description": "子计数：外发 unknown 加锁累加（按 §7.1 各行口径，与 fail 不严格互斥）",
+          "$ref": "#/$defs/count"
+        },
+        "trials": {
+          "$ref": "#/$defs/count"
+        },
+        "consecutive_fail": {
+          "$ref": "#/$defs/count"
+        },
+        "consecutive_gate_block": {
+          "$ref": "#/$defs/count"
+        },
+        "env_fails": {
+          "$ref": "#/$defs/count"
+        },
+        "unknown_count": {
+          "$ref": "#/$defs/count"
+        },
+        "last_error": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "step",
+            "at"
+          ],
+          "properties": {
+            "code": {
+              "type": "string",
+              "minLength": 1
+            },
+            "step": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "at": {
+              "$ref": "#/$defs/epochMs"
+            }
+          }
+        },
+        "last_run_steps": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "last_success": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "hash",
+            "at"
+          ],
+          "properties": {
+            "hash": {
+              "$ref": "#/$defs/hex16"
+            },
+            "at": {
+              "$ref": "#/$defs/epochMs"
+            }
+          }
+        },
+        "locked_at": {
+          "$ref": "#/$defs/epochMs"
+        },
+        "locked_reason": {
+          "$ref": "#/$defs/lockedReason"
+        },
+        "stale_reason": {
+          "$ref": "#/$defs/staleReason"
+        },
+        "retired_at": {
+          "$ref": "#/$defs/epochMs"
+        },
+        "state_changed_at": {
+          "$ref": "#/$defs/epochMs"
+        },
+        "history": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/historyEntry"
+          }
+        }
+      }
+    },
+    "historyEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "sha256",
+        "archived_at",
+        "reason"
+      ],
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999
+        },
+        "sha256": {
+          "$ref": "#/$defs/hex64"
+        },
+        "archived_at": {
+          "$ref": "#/$defs/epochMs"
+        },
+        "reason": {
+          "$ref": "#/$defs/historyReason"
+        }
+      }
+    }
+  }
+}

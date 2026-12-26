@@ -1,4 +1,4 @@
-"""dsh-cu-lens · 只读探针（PROTOCOL §A.5 / §B）。
+"""dsh-lens · 只读探针（PROTOCOL §A.5 / §B）。
 
 ``run(ctx, args)`` 实现 ``probe`` op 的全部 kind：
 
@@ -323,14 +323,28 @@ def _ocr_lang(ctx, args):
 
 
 def _capture_lines(ctx, args):
-    """截图 + 临时 OCR，返回 (lines, meta, capture_rect, window)；临时文件已删。"""
+    """截图 + OCR（共享 recognize_image：原尺寸 BMP 直送、失败换 PNG，max_dimension 原生处理），返回屏幕坐标行。"""
     image, rect, window, _screen = _grab(ctx, args, _region_arg(args.get("region")))
-    png = _save_temp_png(ctx, image)
+    client = getattr(ctx, "ocr", None)
+    if client is None or not hasattr(client, "recognize"):
+        raise ProbeError("ocr_unavailable", "OCR 客户端不可用")
+    lang = _ocr_lang(ctx, args)
+    ocr_mod = _dep("ocr_client")
     try:
-        lines, meta = _ocr_recognize(ctx, png, _ocr_lang(ctx, args))
-    finally:
-        _safe_unlink(png)
-    shifted = _shift_lines(lines, rect.get("x", 0), rect.get("y", 0))
+        res = ocr_mod.recognize_image(client, image, lang=lang,
+                                      tmp_dir=str(_tmp_dir(ctx)), prefix="probe-")
+    except Exception as exc:
+        raise ProbeError("ocr_unavailable", "OCR 识别失败: %s" % exc) from exc
+    if isinstance(res, (list, tuple)):
+        lines, meta = list(res), {"engine_lang": None, "ms": None, "ok": True}
+    elif isinstance(res, dict):
+        if res.get("ok") is False:
+            raise ProbeError("ocr_unavailable", res.get("error") or res.get("message") or "OCR 不可用")
+        lines = res.get("lines") or []
+        meta = {"engine_lang": res.get("engine_lang"), "ms": res.get("ms"), "ok": True}
+    else:
+        raise ProbeError("ocr_unavailable", "OCR 返回格式不认识: %s" % type(res).__name__)
+    shifted = _shift_lines(_normalize_lines(lines), rect.get("x", 0), rect.get("y", 0))
     return shifted, meta, rect, window
 
 
@@ -727,8 +741,9 @@ def _probe_find(ctx, args):
         use_last is True or (use_last is None and (
             (age is not None and 0 <= age < 2000) or _hot_frame_verified(ctx)))
     ):
-        if isinstance(shot, dict) and isinstance(shot.get("texts"), list):
-            lines = shot["texts"]
+        if isinstance(shot, dict) and (isinstance(shot.get("all_texts"), list) or isinstance(shot.get("texts"), list)):
+            all_t = shot.get("all_texts")
+            lines = all_t if isinstance(all_t, list) and all_t else shot["texts"]
             scope = "last_shot"
             engine_lang = (shot.get("ocr") or {}).get("engine_lang") if isinstance(shot.get("ocr"), dict) else None
     if lines is None:
@@ -742,6 +757,21 @@ def _probe_find(ctx, args):
         matches = find.search(lines, query, near=near, limit=limit)
     except TypeError:
         matches = find.search(lines, query, limit=limit)
+    # 最近截图里没搜到：补一次新鲜 OCR 再搜（避免屏幕刚变化/列表截断造成假阴性）。
+    if not matches and scope == "last_shot":
+        try:
+            fresh_lines, fresh_meta, _r, _w = _capture_lines(ctx, args)
+            if fresh_lines:
+                try:
+                    m2 = find.search(fresh_lines, query, near=near, limit=limit)
+                except TypeError:
+                    m2 = find.search(fresh_lines, query, limit=limit)
+                if m2:
+                    matches = m2
+                    scope = "ocr"
+                    engine_lang = (fresh_meta or {}).get("engine_lang")
+        except Exception:
+            pass
     normalized = []
     for match in matches or []:
         item = dict(match) if isinstance(match, dict) else {}
@@ -1194,6 +1224,8 @@ def _guard_status(ctx):
             "blocked_processes": pol.effective_processes(),
             "blocked_titles": pol.effective_titles(),
             "blocked_classes": pol.effective_classes(),
+            # 跨应用拖放白名单（仅 drag 终点；默认空 = 全拒绝）
+            "cross_app_drag_targets": pol.effective_cross_app_drag_targets(),
         }
     except Exception as exc:
         return {"available": False, "error": str(exc)}

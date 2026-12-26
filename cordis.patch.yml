@@ -1,4 +1,4 @@
 - insert:
     - id: cu-lens
-      name: dsh-cu-lens
+      name: dsh-lens
       config: {}

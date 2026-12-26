@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dsh-cu-lens · 记忆库命令行工具（纯标准库，Python 3.10+）。
+"""dsh-lens · 记忆库命令行工具（纯标准库，Python 3.10+）。
 
 直接操作 ``<home>/memory.jsonl``，不经过 DSH 宿主，用于装机后冒烟、批量导入
 经验种子、以及在没有界面的环境里检查记忆状态。
@@ -543,7 +543,7 @@ def cmd_seed(store, args):
 def build_parser():
     parser = ChineseArgumentParser(
         prog="memory_cli.py",
-        description="dsh-cu-lens 记忆库命令行工具（只操作 --home 目录）",
+        description="dsh-lens 记忆库命令行工具（只操作 --home 目录）",
         epilog="remember 的写入参数：--valid-from / --valid-until / --evidence-note / "
                "--allow-sensitive（仅 CLI 提供）等，详见 remember --help。",
     )

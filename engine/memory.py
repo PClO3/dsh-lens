@@ -1,4 +1,4 @@
-"""dsh-cu-lens · 记忆库适配层（PROTOCOL §A.7 / §B）。
+"""dsh-lens · 记忆库适配层（PROTOCOL §A.7 / §B）。
 
 v2 实现已迁到 :mod:`memcore`（``engine/memcore.py``）。本模块只保留旧入口与旧常量，
 保证 ``import memory``、``memory.MemoryStore``、``memory.run(ctx, args)``、

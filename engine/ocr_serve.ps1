@@ -1,4 +1,4 @@
-﻿# dsh-cu-lens resident OCR server (Windows.Media.Ocr / WinRT), PowerShell 5.1.
+﻿# dsh-lens resident OCR server (Windows.Media.Ocr / WinRT), PowerShell 5.1.
 # Fast path: decode the image directly with BitmapDecoder (no System.Drawing PNG round-trip),
 # build response JSON with StringBuilder (no per-word PSObject / ConvertTo-Json),
 # cache OcrEngine instances per language.

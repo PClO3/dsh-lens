@@ -172,6 +172,27 @@ def _resolve_target(target: str, window, include_chrome: bool):
 _SRCCOPY = 0x00CC0020
 _CAPTUREBLT = 0x40000000
 _DIB_RGB_COLORS = 0
+# 默认不带 CAPTUREBLT：对屏幕 DC 用 BitBlt + CAPTUREBLT 会让鼠标指针闪烁（后台活帧/
+# 热缓存每秒抓多次时尤其明显）。不带 CAPTUREBLT 时 layered 窗口本来就不会被截进来，
+# 叠加层/停止按钮天然不污染截图。确需抓其它应用的 layered 窗口（菜单/输入法候选框）
+# 可设环境变量 CU_LENS_CAPTUREBLT=1；叠加层可见时仍强制关掉。
+_CAPTUREBLT_ON = (
+    os.environ.get("CU_LENS_CAPTUREBLT") or ""
+).strip().lower() in ("1", "true", "yes", "on")
+# 叠加层（overlay.py）可见时设为 True：强制去掉 CAPTUREBLT（兼容旧的调用方）。
+_EXCLUDE_LAYERED = False
+_EXCLUDE_LOCK = threading.Lock()
+
+
+def set_exclude_layered(enabled: bool) -> None:
+    global _EXCLUDE_LAYERED
+    with _EXCLUDE_LOCK:
+        _EXCLUDE_LAYERED = bool(enabled)
+
+
+def exclude_layered() -> bool:
+    with _EXCLUDE_LOCK:
+        return _EXCLUDE_LAYERED
 
 
 class _BITMAPINFOHEADER(ctypes.Structure):
@@ -318,7 +339,9 @@ class _FastSurface:
         if not self.ensure(width, height):
             return None
         g32 = win32.gdi32
-        flags = _SRCCOPY | _CAPTUREBLT
+        flags = _SRCCOPY
+        if _CAPTUREBLT_ON and not exclude_layered():
+            flags |= _CAPTUREBLT
         try:
             ok = g32.BitBlt(self.mem_dc, 0, 0, width, height, self.screen_dc, x, y, flags)
             if not ok:

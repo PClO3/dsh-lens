@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "lens-flow signals (.lens/flows/_signals.json)",
+  "description": "放权2.0 流程工具通用框架 · 候选信号（工作区内，≤8 KB、≤64 条指纹、TTL 14 天；不含参数值/屏幕文本/窗口标题原文）。ignored_count 必填（无忽略记 0）；notified_at / muted_until 可选。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "updated_at",
+    "signals"
+  ],
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "updated_at": {
+      "$ref": "#/$defs/epochMs"
+    },
+    "signals": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/signal"
+      }
+    }
+  },
+  "$defs": {
+    "hex16": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{16}$"
+    },
+    "epochMs": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "signal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fp",
+        "skeleton",
+        "actions",
+        "count",
+        "sessions",
+        "first_at",
+        "last_at",
+        "ignored_count"
+      ],
+      "properties": {
+        "fp": {
+          "$ref": "#/$defs/hex16"
+        },
+        "skeleton": {
+          "type": "string",
+          "minLength": 1
+        },
+        "actions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sessions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "first_at": {
+          "$ref": "#/$defs/epochMs"
+        },
+        "last_at": {
+          "$ref": "#/$defs/epochMs"
+        },
+        "notified_at": {
+          "$ref": "#/$defs/epochMs"
+        },
+        "ignored_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "muted_until": {
+          "$ref": "#/$defs/epochMs"
+        }
+      }
+    }
+  }
+}

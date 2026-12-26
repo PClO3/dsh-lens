@@ -1,4 +1,4 @@
-"""dsh-cu-lens · 输入后端（真实 SendInput / FakeInput）。
+"""dsh-lens · 输入后端（真实 SendInput / FakeInput）。
 
 PROTOCOL §B 契约：
   ``InputBackend``（真实）与 ``FakeInput``（测试，记录事件）。
@@ -31,6 +31,10 @@ import typeplan
 # ---------------------------------------------------------------------------
 # 常量与按键表
 # ---------------------------------------------------------------------------
+
+# SendInput dwExtraInfo 特征戳（与 takeover.LENS_EXTRA_INFO 一致）：用户在引擎
+# 低级钩子里据此忽略 Agent 自己的注入，只把非特征戳的输入当真人接管。
+LENS_EXTRA_INFO = 0x4C4E5301
 
 FAKE_ENV = "CU_LENS_FAKE_INPUT"
 CURSOR_TOLERANCE_PX = 8          # 回读允许偏差（超过视为注入失败）
@@ -82,6 +86,7 @@ VK_MENU = 0x12
 VK_LWIN = 0x5B
 VK_RETURN = 0x0D
 VK_TAB = 0x09
+VK_ESCAPE = 0x1B
 
 # 修饰键别名 -> 规范名
 MODIFIER_ALIASES = {
@@ -246,7 +251,22 @@ def type_max_ms() -> int:
 
 
 def default_type_pace() -> str:
-    return (os.environ.get(TYPE_PACE_ENV) or DEFAULT_TYPE_PACE).strip().lower()
+    raw = os.environ.get(TYPE_PACE_ENV)
+    if raw and raw.strip():
+        return raw.strip().lower()
+    try:
+        import speed
+        return speed.profile().get("type_pace") or DEFAULT_TYPE_PACE
+    except Exception:
+        return DEFAULT_TYPE_PACE
+
+
+def speed_move_ms() -> int:
+    try:
+        import speed
+        return int(speed.profile().get("move_ms") or 0)
+    except Exception:
+        return 0
 
 
 def _as_cps(value) -> float | None:
@@ -622,6 +642,12 @@ class InputBackend:
         if _USER32 is None or not inputs:
             return 0
         try:
+            for ev in inputs:
+                # 标记本引擎注入的输入，供 takeover 低级钩子忽略
+                if ev.type == INPUT_MOUSE:
+                    ev.u.mi.dwExtraInfo = LENS_EXTRA_INFO
+                elif ev.type == INPUT_KEYBOARD:
+                    ev.u.ki.dwExtraInfo = LENS_EXTRA_INFO
             arr = (INPUT * len(inputs))(*inputs)
             sent = _USER32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
             return int(sent or 0)
@@ -713,11 +739,12 @@ class InputBackend:
         """兼容旧调用：发一个字符（增补平面按 UTF-16 码元处理）。"""
         return self._send(*self._unicode_inputs(ch))
 
-    def _type_plan(self, plan, keep_foreground=None) -> dict:
+    def _type_plan(self, plan, keep_foreground=None, cancel_check=None) -> dict:
         """按计划逐词块发送。返回 ok/elapsed_ms 或 input_blocked 失败。
 
         ``keep_foreground``：可选回调，返回 False 表示前台窗口变了，立即停手。
         打字可能持续十几秒，中途用户切窗口时不能继续往新窗口灌字。
+        ``cancel_check``：可选回调，返回 True 表示用户接管/急停，立即停止。
         """
         started = time.perf_counter()
         sent_events = 0
@@ -725,6 +752,20 @@ class InputBackend:
         sent_chars = 0
         last_focus_check = -10_000
         for idx, (t_ms, chunk) in enumerate(plan.events, 1):
+            if cancel_check is not None:
+                try:
+                    cancelled = bool(cancel_check())
+                except Exception:
+                    cancelled = False
+                if cancelled:
+                    return {
+                        "ok": False, "code": "user_paused",
+                        "message": (f"检测到用户输入，打字已中止（第 {idx} 个词块前；"
+                                    f"已输入 {sent_chars} 字，可能只输入了一部分，请先截图核对）。"),
+                        "cursor": self.cursor(), "moved": False,
+                        "detail": {"reason": "took_over", "sent_chars": sent_chars,
+                                   "sent_events": sent_events, "chunks_sent": idx - 1},
+                    }
             if keep_foreground is not None and idx > 1 and t_ms - last_focus_check >= 250:
                 last_focus_check = t_ms
                 try:
@@ -772,7 +813,32 @@ class InputBackend:
 
     # -- 公共动作 --------------------------------------------------------------
 
-    def move(self, x, y) -> dict:
+    def _glide_to(self, x, y, duration_ms=None):
+        """把光标从当前位置平滑移到 (x,y)；duration_ms<=0 直接跳。返回最后发送计数。"""
+        if duration_ms is None:
+            duration_ms = speed_move_ms()
+        try:
+            duration_ms = max(0, int(duration_ms))
+        except Exception:
+            duration_ms = 0
+        before = self._cursor_raw()
+        if duration_ms <= 5 or before is None:
+            return self._move_abs(x, y)
+        steps = max(2, min(16, int(duration_ms / 12) or 2))
+        step_sleep = duration_ms / 1000.0 / steps
+        x0, y0 = before
+        sent = 0
+        for i in range(1, steps + 1):
+            nx = x0 + (x - x0) * i / steps
+            ny = y0 + (y - y0) * i / steps
+            sent = self._move_abs(nx, ny)
+            if not sent:
+                return 0
+            if step_sleep:
+                time.sleep(step_sleep)
+        return sent
+
+    def move(self, x, y, duration_ms=None) -> dict:
         if _USER32 is None:
             return self._failure("SendInput 不可用（user32 加载失败）")
         try:
@@ -780,7 +846,7 @@ class InputBackend:
         except Exception:
             return self._failure("move 坐标必须是整数")
         before = self._cursor_raw()
-        sent = self._move_abs(x, y)
+        sent = self._glide_to(x, y, duration_ms)
         if not sent:
             err = self._failure("SendInput 移动事件发送失败（返回 0）", target={"x": x, "y": y})
             return err
@@ -884,7 +950,7 @@ class InputBackend:
         return self._ok(moved=False, direction=direction, amount=amount,
                         target=({"x": int(x), "y": int(y)} if x is not None else None))
 
-    def drag(self, x1, y1, x2, y2, duration_ms=300) -> dict:
+    def drag(self, x1, y1, x2, y2, duration_ms=300, pre_drop=None, cancel_check=None) -> dict:
         if _USER32 is None:
             return self._failure("SendInput 不可用（user32 加载失败）")
         try:
@@ -909,15 +975,88 @@ class InputBackend:
             return self._failure("SendInput 拖拽按下失败")
         steps = max(6, min(40, int(duration_ms / 20) or 6))
         step_sleep = (duration_ms / 1000.0) / steps if duration_ms else 0
+        aborted = None
+        cancelled = False
         try:
             for i in range(1, steps + 1):
+                if cancel_check is not None:
+                    try:
+                        if cancel_check():
+                            cancelled = True
+                            break
+                    except Exception:
+                        pass
                 nx = x1 + (x2 - x1) * i / steps
                 ny = y1 + (y2 - y1) * i / steps
                 self._move_abs(nx, ny)
                 if step_sleep:
                     time.sleep(step_sleep)
+            if cancelled:
+                # 安全取消拖拽：把光标移回起点再松左键（移回失败用 Esc 取消拖放），
+                # 绝不能在当前位置留半截拖拽。
+                back_ok = False
+                try:
+                    back_ok = bool(self._move_abs(x1, y1))
+                    if back_ok and self._verify(x1, y1) is None:
+                        time.sleep(0.03)
+                    else:
+                        back_ok = False
+                except Exception:
+                    back_ok = False
+                if not back_ok:
+                    try:
+                        self._key_vk(VK_ESCAPE, up=False)
+                        time.sleep(0.01)
+                        self._key_vk(VK_ESCAPE, up=True)
+                        time.sleep(0.02)
+                    except Exception:
+                        pass
+            # 松手前复核落点（调用方传入 pre_drop；光标已在终点、左键仍按下）。
+            # 不通过时不能直接在终点松开左键（那会把内容 drop 到未授权窗口）：
+            # 先把光标移回起点再松开左键；移回失败则尽力用 Esc 取消拖放。
+            if not cancelled and pre_drop is not None:
+                try:
+                    abort = pre_drop(x2, y2)
+                except Exception as exc:
+                    abort = {"code": "engine_error",
+                             "message": f"拖拽落点松手前复核异常：{exc}",
+                             "detail": {}}
+                if abort:
+                    aborted = abort
+                    back_ok = False
+                    try:
+                        back_ok = bool(self._move_abs(x1, y1))
+                        if back_ok and self._verify(x1, y1) is None:
+                            time.sleep(0.03)
+                        else:
+                            back_ok = False
+                    except Exception:
+                        back_ok = False
+                    if not back_ok:
+                        try:
+                            self._key_vk(VK_ESCAPE, up=False)
+                            time.sleep(0.01)
+                            self._key_vk(VK_ESCAPE, up=True)
+                            time.sleep(0.02)
+                        except Exception:
+                            pass
         finally:
             self._mouse_btn(MOUSEEVENTF_LEFTUP)
+        if cancelled:
+            return {
+                "ok": False, "code": "user_paused",
+                "message": "检测到用户输入：拖拽已安全取消（左键已松开，光标已移回起点或按 Esc 取消拖放）。",
+                "cursor": self.cursor(), "moved": False,
+                "detail": {"reason": "took_over", "cancelled": True},
+            }
+        if aborted:
+            res = {"ok": False, "cursor": self.cursor(), "moved": False}
+            if isinstance(aborted, dict):
+                res.update(aborted)
+            else:
+                res.update({"code": "guard_blocked", "message": str(aborted), "detail": {}})
+            res["ok"] = False
+            return res
         time.sleep(0.03)
         err = self._verify(x2, y2)
         if err:
@@ -1038,7 +1177,8 @@ class InputBackend:
         return True, ""
 
     def type_text(self, text, submit=False, replace=False,
-                  pace=None, cps=None, paste=False, keep_foreground=None) -> dict:
+                  pace=None, cps=None, paste=False, keep_foreground=None,
+                  cancel_check=None) -> dict:
         """输入文本。
 
         默认（``paste=False``）：按 ``typeplan`` 的词块节奏发送真实
@@ -1068,6 +1208,15 @@ class InputBackend:
             if not res.get("ok"):
                 return res
             time.sleep(0.05)
+            if cancel_check is not None:
+                try:
+                    if cancel_check():
+                        return {"ok": False, "code": "user_paused",
+                                "message": "检测到用户输入，打字已中止（尚未输入文字）。",
+                                "cursor": self.cursor(), "moved": False,
+                                "detail": {"reason": "took_over", "cancelled": True}}
+                except Exception:
+                    pass
 
         notes: list[str] = []
         accelerated = False
@@ -1097,7 +1246,14 @@ class InputBackend:
                 accelerated = True
                 notes.append(
                     f"文本较长，已从 {profile.id} 自动提速到约 {need:.0f} 字/秒，避免动作超时")
-            res = self._type_plan(plan, keep_foreground=keep_foreground)
+            plan_kwargs = {"keep_foreground": keep_foreground}
+            if cancel_check is not None:
+                plan_kwargs["cancel_check"] = cancel_check
+            try:
+                res = self._type_plan(plan, **plan_kwargs)
+            except TypeError:
+                plan_kwargs.pop("cancel_check", None)
+                res = self._type_plan(plan, **plan_kwargs)
             if not res.get("ok"):
                 if notes:
                     res["notes"] = notes
@@ -1245,7 +1401,7 @@ class FakeInput:
 
     # -- 动作 -----------------------------------------------------------------
 
-    def move(self, x, y) -> dict:
+    def move(self, x, y, duration_ms=None) -> dict:
         x, y = int(x), int(y)
         before = self.cursor()
         self._goto(x, y)
@@ -1297,8 +1453,18 @@ class FakeInput:
         return self._ok(moved=False, direction=direction, amount=amount,
                         target=({"x": int(x), "y": int(y)} if x is not None else None))
 
-    def drag(self, x1, y1, x2, y2, duration_ms=300) -> dict:
+    def drag(self, x1, y1, x2, y2, duration_ms=300, pre_drop=None, cancel_check=None) -> dict:
+        # pre_drop 仅真实后端使用（松手前落点复核）；FakeInput 不注入真实事件，忽略。
         x1, y1, x2, y2 = int(x1), int(y1), int(x2), int(y2)
+        if cancel_check is not None:
+            try:
+                if cancel_check():
+                    return {"ok": False, "code": "user_paused",
+                            "message": "检测到用户输入：拖拽已安全取消（fake）。",
+                            "cursor": self.cursor(), "moved": False,
+                            "detail": {"reason": "took_over", "cancelled": True}}
+            except Exception:
+                pass
         before = self.cursor()
         self._goto(x2, y2)
         self._record({"type": "drag", "from": {"x": x1, "y": y1},
@@ -1329,13 +1495,23 @@ class FakeInput:
                         key=parsed["key"], modifiers=parsed["modifiers"])
 
     def type_text(self, text, submit=False, replace=False,
-                  pace=None, cps=None, paste=False, keep_foreground=None) -> dict:
+                  pace=None, cps=None, paste=False, keep_foreground=None,
+                  cancel_check=None) -> dict:
         if not isinstance(text, str):
             return {"ok": False, "code": "bad_args", "message": "type.text 必须是字符串",
                     "cursor": self.cursor(), "moved": False}
         if not text and not submit:
             return {"ok": False, "code": "bad_args", "message": "type.text 不能为空",
                     "cursor": self.cursor(), "moved": False}
+        if cancel_check is not None:
+            try:
+                if cancel_check():
+                    return {"ok": False, "code": "user_paused",
+                            "message": "检测到用户输入：打字已中止（fake，未输入）。",
+                            "cursor": self.cursor(), "moved": False,
+                            "detail": {"reason": "took_over", "cancelled": True}}
+            except Exception:
+                pass
         try:
             profile = typeplan.get_profile(pace or default_type_pace())
             cps_value = _as_cps(cps)

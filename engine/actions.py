@@ -1,4 +1,4 @@
-"""dsh-cu-lens · cu_act 实现（PROTOCOL §A.3）。
+"""dsh-lens · cu_act 实现（PROTOCOL §A.3）。
 
 ``run(ctx, args) -> payload``
 
@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import importlib
+import inspect
 import json
 import math
 import os
@@ -29,6 +30,8 @@ import time
 import unicodedata
 from datetime import datetime
 from pathlib import Path
+
+import reqcancel
 
 try:  # 本项目的兄弟模块；单测时 engine/ 在 sys.path 上
     import guard as guard_mod
@@ -42,6 +45,10 @@ try:
     import typeplan as typeplan_mod
 except Exception:  # pragma: no cover
     typeplan_mod = None
+try:
+    import speed as speed_mod
+except Exception:  # pragma: no cover
+    speed_mod = None
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -72,6 +79,7 @@ EXPECT_TIMEOUT_MAX_MS = 100000
 ERROR_CODES = {
     "bad_args", "not_found", "guard_blocked", "foreground_required",
     "input_blocked", "ocr_unavailable", "engine_error", "timeout", "unsupported",
+    "user_paused", "cancelled",
 }
 
 
@@ -200,6 +208,9 @@ def _validate_target_fields(raw: dict, where: str, required=True, optional=False
             _as_str(raw.get("match_text"), f"{where}.match_text", max_len=500)
         _require(not (raw.get("match_index") is not None and raw.get("match_text") is not None),
                  f"{where} 的 match_index 与 match_text 只能给一个")
+        if raw.get("near") is not None:
+            _require(_normalize_near(raw.get("near")) is not None,
+                     f"{where}.near 需要 [x, y] 或 {{x, y}}（屏幕坐标）")
     elif kind == "xy":
         _require(raw.get("x") is not None and raw.get("y") is not None,
                  f"{where} 给 x 时必须同时给 y（反之亦然）")
@@ -386,6 +397,17 @@ def _validate_args(args) -> dict:
     stop_on_error = _as_bool(args.get("stop_on_error"), "stop_on_error", default=True)
     foreground_required = _as_bool(args.get("foreground_required"),
                                    "foreground_required", default=True)
+    return_image = _as_bool(args.get("return_image"), "return_image", default=True)
+    post_max_width = args.get("post_max_width")
+    if post_max_width is not None:
+        post_max_width = _as_int(post_max_width, "post_max_width", lo=0, hi=8192)
+    # 省 token：动作后截图（post）默认只返回少量文本/控件（Node 层会传 8/8）。
+    post_max_texts = args.get("post_max_texts")
+    if post_max_texts is not None:
+        post_max_texts = _as_int(post_max_texts, "post_max_texts", lo=0, hi=200)
+    post_max_controls = args.get("post_max_controls")
+    if post_max_controls is not None:
+        post_max_controls = _as_int(post_max_controls, "post_max_controls", lo=0, hi=200)
     settle_ms = _as_int(args.get("settle_ms", DEFAULT_SETTLE_MS), "settle_ms", lo=0, hi=5000)
     expect_timeout = _as_int(args.get("expect_timeout_ms", DEFAULT_EXPECT_TIMEOUT_MS),
                              "expect_timeout_ms", lo=1, hi=EXPECT_TIMEOUT_MAX_MS)
@@ -414,7 +436,14 @@ def _validate_args(args) -> dict:
             _require(isinstance(raw.get("to"), dict), f"{where}.to 必须是目标对象")
             _validate_target_fields(raw["from"], f"{where}.from", required=True)
             _validate_target_fields(raw["to"], f"{where}.to", required=True)
-            _as_int(raw.get("duration_ms", 300), f"{where}.duration_ms", lo=1, hi=10000)
+            default_drag_ms = 300
+            if speed_mod is not None:
+                try:
+                    default_drag_ms = int(speed_mod.profile().get("drag_ms") or 300)
+                except Exception:
+                    default_drag_ms = 300
+            spec["duration_ms"] = _as_int(raw.get("duration_ms", default_drag_ms),
+                                          f"{where}.duration_ms", lo=1, hi=10000)
         elif action == "scroll":
             _validate_target_fields(raw, where, required=False, optional=True)
             _as_int(raw.get("amount", 1), f"{where}.amount", lo=1, hi=100)
@@ -461,6 +490,10 @@ def _validate_args(args) -> dict:
         "actions": actions,
         "stop_on_error": stop_on_error,
         "foreground_required": foreground_required,
+        "return_image": return_image,
+        "post_max_width": post_max_width,
+        "post_max_texts": post_max_texts,
+        "post_max_controls": post_max_controls,
         "settle_ms": settle_ms,
         "expect_timeout_ms": expect_timeout,
         "expect": top_expect,
@@ -816,6 +849,18 @@ def _is_fake_backend(inp):
     return str(getattr(inp, "name", "")).strip().lower() == "fake"
 
 
+def _accepts_kwargs(fn, *names):
+    """调用前检查 fn 是否接受这些关键字参数（避免先调用再 except TypeError 重试带副作用的操作）。"""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    params = sig.parameters
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return True
+    return all(name in params for name in names)
+
+
 def _window_class(ctx, win):
     """窗口类名（小写）；拿不到返回空串。"""
     data = _window_dict(ctx, win)
@@ -880,7 +925,112 @@ def _foreground_unchanged(ctx, foreground):
     return None
 
 
-def _precheck_pointer(ctx, points, foreground, mode="click"):
+def _check_pointer_landing(ctx, x, y, fg_pid, mode="click", index=0):
+    """指针落点窗口校验（预检与拖拽松手前复核共用）。返回 (err, landing_info)。
+
+    规则：
+      * 外壳表面（窗口类 + explorer 进程）放行（仍要过护栏）；
+      * 普通窗口要求 pid 等于当前前台 pid；
+      * 唯一例外：drag 的终点（mode=="drag" 且 index==1）如果落在另一个应用窗口，
+        且该窗口命中了护栏策略 cross_app_drag_targets 白名单（用户写在 guard.policy.json），
+        才允许作为跨应用 drop 目标；起点（index==0）仍必须是前台 pid 或外壳表面；
+      * 任何落点窗口（包括白名单目标/外壳表面）都要过一次受保护窗口护栏。
+    拒绝时返回 (error, None)；放行返回 (None, info)。调用方必须在注入任何键鼠事件前处理。
+    """
+    w32 = _mod(ctx, "win32")
+    if w32 is None or not hasattr(w32, "window_from_point"):
+        return _fail("engine_error",
+                     "win32.window_from_point 不可用，无法校验落点窗口；"
+                     "已拒绝动作（未发送任何键鼠事件）。"), None
+    try:
+        hwnd = w32.window_from_point(int(x), int(y))
+    except Exception as exc:
+        return _fail("engine_error", f"校验落点窗口失败（{exc}）；已拒绝动作。"), None
+    if not hwnd:
+        return _fail("engine_error",
+                     f"无法获取坐标 ({int(x)},{int(y)}) 下的窗口，"
+                     f"无法校验落点；已拒绝动作（未发送任何键鼠事件）。"), None
+    pid = _win_pid(ctx, hwnd)
+    if pid is None:
+        return _fail("engine_error",
+                     f"无法读取落点窗口（hwnd={hwnd}）的进程 pid，无法校验落点；已拒绝动作。"), None
+    landing = _guard_window_dict(ctx, hwnd)
+    if not landing:
+        return _fail("engine_error",
+                     f"无法读取落点窗口（hwnd={hwnd}）的信息，无法校验；已拒绝动作。"), None
+    info = {"hwnd": int(hwnd), "pid": int(pid), "point": {"x": int(x), "y": int(y)},
+            "landing": landing, "shell": _is_shell_surface(ctx, landing)}
+    shell = info["shell"]
+    if not shell and int(pid) != int(fg_pid):
+        detail = {"point": {"x": int(x), "y": int(y)}, "landing_hwnd": int(hwnd),
+                  "landing_pid": int(pid), "foreground_pid": int(fg_pid)}
+        if mode == "drag" and index == 1:
+            # 跨应用落点：先过受保护窗口护栏（策略损坏也会在这里 fail-closed），
+            # 再查用户显式配置的 cross_app_drag_targets 白名单。
+            guard_err = _guard_check_window(ctx, landing)
+            if guard_err:
+                return guard_err, None
+            pol = _policy(ctx)
+            allowed = False
+            if pol is not None and not getattr(pol, "broken", False):
+                matcher = getattr(pol, "cross_app_drag_allowed", None)
+                if callable(matcher):
+                    try:
+                        allowed = bool(matcher(landing))
+                    except Exception:
+                        allowed = False
+            if allowed:
+                info["cross_app"] = True
+                return None, info
+            detail["allowlist"] = "cross_app_drag_targets"
+            return _fail(
+                "foreground_required",
+                f"拖拽的终点 ({int(x)},{int(y)}) 落在另一个应用的窗口上（pid {pid} ≠ "
+                f"前台 pid {fg_pid}），且该窗口不在跨应用拖放白名单中；已拒绝（不会把内容拖进"
+                f"另一个应用）。如需允许，请由用户在护栏策略文件 guard.policy.json 的 "
+                f"cross_app_drag_targets 中显式添加目标进程/窗口类；"
+                f"或把终点放到前台窗口/任务栏/桌面。",
+                detail,
+            ), None
+        if mode == "drag":
+            return _fail(
+                "foreground_required",
+                f"拖拽的起点 ({int(x)},{int(y)}) 落在另一个应用的窗口上（pid {pid} ≠ "
+                f"前台 pid {fg_pid}）：起点必须在当前前台窗口（或任务栏/桌面外壳）内。"
+                f"请先用 focus_window 切到要拖出内容的窗口，或重新截图。",
+                detail,
+            ), None
+        return _fail(
+            "foreground_required",
+            f"落点 ({int(x)},{int(y)}) 处的窗口属于另一个进程（pid {pid} ≠ 前台 pid "
+            f"{fg_pid}）：不会点击可见但非前台的窗口。请先 focus_window 或重新截图。",
+            detail,
+        ), None
+    guard_err = _guard_check_window(ctx, landing)
+    if guard_err:
+        return guard_err, None
+    return None, info
+
+
+def _verify_drop_point(ctx, x, y, fg_pid):
+    """拖拽松手前（光标已到终点、左键仍按下）再复核一次落点（防 TOCTOU）。
+
+    返回 None = 放行；返回 error dict = 拒绝（input 后端会先把光标移回起点再松开左键）。
+    """
+    err, _info = _check_pointer_landing(ctx, x, y, fg_pid, mode="drag", index=1)
+    if not err:
+        return None
+    detail = dict(err.get("detail") or {})
+    detail["phase"] = "pre_drop"
+    return {
+        "code": err.get("code") or "guard_blocked",
+        "message": ("拖拽落点在松手前复核未通过：" + (err.get("message") or "落点窗口已变化")
+                    + " 已取消拖放（先把光标移回起点再松开左键，不会落到未授权窗口）。"),
+        "detail": detail,
+    }
+
+
+def _precheck_pointer(ctx, points, foreground, mode="click", state=None):
     """指针动作注入前一刻的落点校验（R1-04 + R1-05 + N-02）。
 
     * 坐标必须在屏幕/多显示器范围内（所有 mode）；
@@ -889,14 +1039,18 @@ def _precheck_pointer(ctx, points, foreground, mode="click"):
     * ``click`` / ``scroll``：落点窗口的根窗口 pid 必须等于当前前台 pid
       （owned popup/同进程子窗口按 pid 放行），或者落点是系统外壳表面
       （任务栏/桌面：class 命中且进程是 explorer，见 ``_is_shell_surface``）；
-    * ``drag``：起点和终点各自必须是「前台 pid 或外壳表面」；跨应用拖放
-      **不支持**（文案会说明）；
+    * ``drag``：起点必须是「前台 pid 或外壳表面」；终点默认同样要求，仅当终点
+      窗口命中护栏策略 ``cross_app_drag_targets`` 白名单（且过受保护窗口护栏）
+      时才允许跨应用拖放（见 ``_check_pointer_landing``）；
     * ``move``：只校验坐标范围。移动光标不按下任何键，不会激活/操作落点
       窗口，因此不查落点归属、也不因落点窗口命中护栏而拒绝。
 
-    每个落点窗口（外壳表面同样）都要再过一次 ``guard.check_window``。
+    每个落点窗口（外壳表面、白名单目标同样）都要再过一次 ``guard.check_window``。
     拒绝时返回错误 dict；调用方必须在**发出任何键鼠事件之前**返回。
     CU_LENS_FAKE_INPUT / FakeInput 只用于测试，不做窗口校验（不会发真实事件）。
+
+    ``state``（可选 dict）：调用方传入时写入 ``foreground_pid`` / ``foreground_hwnd``，
+    供拖拽松手前复核落点复用（不改变返回值）。
     """
     for x, y in points:
         err = _guard_check_point(ctx, x, y)
@@ -909,7 +1063,6 @@ def _precheck_pointer(ctx, points, foreground, mode="click"):
         # N-02：move 只做坐标范围检查（不做前台 TOCTOU / 落点窗口校验）。
         return None
 
-    w32 = _mod(ctx, "win32")
     fg_now = _foreground_window(ctx)
     if fg_now is None:
         return _fail("foreground_required",
@@ -927,50 +1080,14 @@ def _precheck_pointer(ctx, points, foreground, mode="click"):
     if fg_pid is None:
         return _fail("engine_error",
                      "无法读取前台窗口的进程 pid，无法校验落点窗口；已拒绝动作。")
+    if isinstance(state, dict):
+        state["foreground_pid"] = int(fg_pid)
+        state["foreground_hwnd"] = now_hwnd
 
     for index, (x, y) in enumerate(points):
-        if w32 is None or not hasattr(w32, "window_from_point"):
-            return _fail("engine_error",
-                         "win32.window_from_point 不可用，无法校验落点窗口；"
-                         "已拒绝动作（未发送任何键鼠事件）。")
-        try:
-            hwnd = w32.window_from_point(int(x), int(y))
-        except Exception as exc:
-            return _fail("engine_error", f"校验落点窗口失败（{exc}）；已拒绝动作。")
-        if not hwnd:
-            return _fail("engine_error",
-                         f"无法获取坐标 ({int(x)},{int(y)}) 下的窗口，"
-                         f"无法校验落点；已拒绝动作（未发送任何键鼠事件）。")
-        pid = _win_pid(ctx, hwnd)
-        if pid is None:
-            return _fail("engine_error",
-                         f"无法读取落点窗口（hwnd={hwnd}）的进程 pid，无法校验落点；已拒绝动作。")
-        landing = _guard_window_dict(ctx, hwnd)
-        if not landing:
-            return _fail("engine_error",
-                         f"无法读取落点窗口（hwnd={hwnd}）的信息，无法校验；已拒绝动作。")
-        shell = _is_shell_surface(ctx, landing)
-        if not shell and int(pid) != int(fg_pid):
-            detail = {"point": {"x": int(x), "y": int(y)}, "landing_hwnd": int(hwnd),
-                      "landing_pid": int(pid), "foreground_pid": int(fg_pid)}
-            if mode == "drag":
-                label = "起点" if index == 0 else "终点"
-                return _fail(
-                    "foreground_required",
-                    f"拖拽的{label} ({int(x)},{int(y)}) 落在另一个应用的窗口上（pid {pid} ≠ "
-                    f"前台 pid {fg_pid}）：不支持跨应用拖放（不会把内容拖进另一个应用）。"
-                    f"请把起点和终点都放在前台窗口内，或把终点改到任务栏/桌面。",
-                    detail,
-                )
-            return _fail(
-                "foreground_required",
-                f"落点 ({int(x)},{int(y)}) 处的窗口属于另一个进程（pid {pid} ≠ 前台 pid "
-                f"{fg_pid}）：不会点击可见但非前台的窗口。请先 focus_window 或重新截图。",
-                detail,
-            )
-        guard_err = _guard_check_window(ctx, landing)
-        if guard_err:
-            return guard_err
+        err, _info = _check_pointer_landing(ctx, x, y, fg_pid, mode=mode, index=index)
+        if err:
+            return err
     return None
 
 
@@ -1463,40 +1580,33 @@ def _ocr_lines_from_window(ctx, window):
     if rect is None and isinstance(grab, dict):
         rect = _norm_rect(grab.get("screen_rect"))
     lang = _cfg_key(ctx, "ocr_lang", "ocrLang") or None
+    ocr_mod = _mod(ctx, "ocr_client")
+    tmp_dir = None
+    home = _home(ctx)
+    if home is not None:
+        tmp_dir = str(Path(home) / "tmp")
     try:
-        pixels = int(getattr(image, "width", 0)) * int(getattr(image, "height", 0))
-    except Exception:
-        pixels = 0
-    use_bmp = _OCR_BMP_SUPPORTED and (0 < pixels <= _OCR_BMP_MAX_PIXELS)
-    formats = [("BMP", {})] if use_bmp else []
-    formats.append(("PNG", {"compress_level": 1}))
-    result = None
-    for fmt, kwargs in formats:
-        path, err = _tmp_image(ctx, image, fmt, **kwargs)
-        if err:
-            if fmt == "BMP":
-                # 图像模式不支持 BMP 等：本进程后续都用 PNG。
-                _OCR_BMP_SUPPORTED = False
-                continue
-            return None, err
-        try:
-            result = _ocr_recognize(ocr, path, lang)
-        except Exception as exc:
-            return None, _fail("ocr_unavailable", f"OCR 识别失败：{exc}")
-        finally:
+        if ocr_mod is not None and hasattr(ocr_mod, "recognize_image"):
+            result = ocr_mod.recognize_image(ocr, image, lang=lang, tmp_dir=tmp_dir, prefix="find-ocr-")
+        else:
+            path, err = _tmp_image(ctx, image, "PNG", compress_level=1)
+            if err:
+                return None, err
             try:
-                os.unlink(path)
-            except Exception:
-                pass
-        if isinstance(result, dict) and result.get("ok") is not False:
-            break
-        if fmt == "BMP":
-            # 后端可能只吃 PNG；降级后本进程后续都走 PNG。
-            _OCR_BMP_SUPPORTED = False
+                result = _ocr_recognize(ocr, path, lang)
+            finally:
+                try:
+                    os.unlink(path)
+                except Exception:
+                    pass
+    except Exception as exc:
+        return None, _fail("ocr_unavailable", f"OCR 识别失败：{exc}")
+    if isinstance(result, (list, tuple)):
+        result = {"ok": True, "lines": list(result)}
     if not isinstance(result, dict) or result.get("ok") is False:
         message = "OCR 识别失败（无结果）"
-        if isinstance(result, dict) and result.get("message"):
-            message = str(result.get("message"))
+        if isinstance(result, dict):
+            message = str(result.get("error") or result.get("message") or message)
         return None, _fail("ocr_unavailable", message)
     lines = result.get("lines") or []
     if not isinstance(lines, list):
@@ -1523,11 +1633,17 @@ def _ocr_lines_from_window(ctx, window):
     return {"lines": screen_lines, "rect": rect}, None
 
 
-def _find_search(ctx, lines, query):
+def _find_search(ctx, lines, query, near=None):
     fm = _mod(ctx, "find")
     if fm is not None and hasattr(fm, "search"):
         try:
-            matches = fm.search(lines, query, limit=10)
+            if near is not None:
+                try:
+                    matches = fm.search(lines, query, near=near, limit=10)
+                except TypeError:
+                    matches = fm.search(lines, query, limit=10)
+            else:
+                matches = fm.search(lines, query, limit=10)
         except TypeError:
             try:
                 matches = fm.search(lines, query)
@@ -1546,7 +1662,29 @@ def _find_search(ctx, lines, query):
             norm = _norm_match(line)
             if norm:
                 matches.append(norm)
+    if near is not None and len(matches) > 1:
+        nx, ny = float(near[0]), float(near[1])
+        matches.sort(key=lambda m: ((float(m.get("x", 0)) + float(m.get("w", 0)) / 2.0 - nx) ** 2
+                                    + (float(m.get("y", 0)) + float(m.get("h", 0)) / 2.0 - ny) ** 2))
     return matches, None
+
+
+def _normalize_near(value):
+    """near 接受 [x,y] 或 {x,y}（屏幕物理坐标），非法返回 None。"""
+    if value is None:
+        return None
+    try:
+        if isinstance(value, dict):
+            x, y = value.get("x"), value.get("y")
+        elif isinstance(value, (list, tuple)) and len(value) >= 2:
+            x, y = value[0], value[1]
+        else:
+            return None
+        if isinstance(x, bool) or isinstance(y, bool) or x is None or y is None:
+            return None
+        return [float(x), float(y)]
+    except (TypeError, ValueError):
+        return None
 
 
 def _hot_frame_verified(ctx):
@@ -1578,9 +1716,14 @@ def _solve_find(ctx, spec, session=None):
     source = None
     scope_window = shot_window
 
+    near_pt = _normalize_near(spec.get("near"))
     fresh_texts = None
-    if shot is not None and isinstance(shot.get("texts"), list) and shot.get("texts"):
-        fresh_texts = shot.get("texts")
+    if isinstance(shot, dict):
+        all_t = shot.get("all_texts")
+        if isinstance(all_t, list) and all_t:
+            fresh_texts = all_t
+        elif isinstance(shot.get("texts"), list) and shot.get("texts"):
+            fresh_texts = shot.get("texts")
     if (fresh_texts is not None and age is not None
             and (age < FIND_FRESH_MS or _hot_frame_verified(ctx))):
         lines = fresh_texts
@@ -1614,9 +1757,22 @@ def _solve_find(ctx, spec, session=None):
     if not lines:
         return None, None, _fail("not_found",
                                  f"没有可搜索的文本（{source or '无来源'}），找不到「{query}」。")
-    matches, err = _find_search(ctx, lines, query)
+    matches, err = _find_search(ctx, lines, query, near=near_pt)
     if err:
         return None, None, err
+    # 最近截图全量文本里没搜到：补一次快速 OCR（已预缩，约几百毫秒）再搜，避免刚变化的界面假阴性。
+    if not matches and source == "last_shot":
+        fb_window = scope_window or _foreground_window(ctx)
+        fb_guard = _guard_check_window(ctx, fb_window) if fb_window else None
+        if not fb_guard:
+            fb_ocr, fb_err = _ocr_lines_from_window(ctx, fb_window)
+            if fb_err is None and fb_ocr and fb_ocr.get("lines"):
+                m2, err2 = _find_search(ctx, fb_ocr["lines"], query, near=near_pt)
+                if not err2 and m2:
+                    matches = m2
+                    source = "ocr"
+                    scope_window = fb_window
+                    notes.append("最近截图未命中，重新 OCR 命中")
     if not matches:
         return None, None, _fail(
             "not_found",
@@ -1659,6 +1815,14 @@ def _solve_find(ctx, spec, session=None):
                 {"candidates": candidates, "ambiguous": True},
             )
         chosen = picked[0]
+    elif near_pt is not None and len(candidates) > 1:
+        # 显式给了 near:[x,y] 就是要就近消歧：直接选中心离 near 最近的候选，不返回 ambiguous 逼模型再试一轮。
+        def _dist_to_near(c):
+            cx = float(c["x"]) + float(c["w"]) / 2.0
+            cy = float(c["y"]) + float(c["h"]) / 2.0
+            return (cx - near_pt[0]) ** 2 + (cy - near_pt[1]) ** 2
+        chosen = min(candidates, key=_dist_to_near)
+        notes.append("多个候选按 near 就近消歧")
     elif len(candidates) == 1:
         chosen = candidates[0]
     else:
@@ -1666,8 +1830,8 @@ def _solve_find(ctx, spec, session=None):
         return None, None, _fail(
             "not_found",
             f"「{query}」有 {len(candidates)} 个候选，默认不点击（避免点错）。"
-            f"请带 match_index（1..{len(candidates)}）或 match_text 指定，"
-            f"也可以重新 cu_screenshot 用 mark 编号。",
+            f"请带 match_index（1..{len(candidates)}）、match_text 或 near:[x,y] 就近消歧，"
+            f"或改用 mark 编号。",
             {"candidates": candidates, "ambiguous": True},
         )
     x = int(round(chosen["x"] + chosen["w"] / 2.0))
@@ -2098,7 +2262,16 @@ def _point_result(ctx, action, target, window, opts):
     elif action == "right_click":
         res = inp.right_click(point[0], point[1])
     else:
-        res = inp.move(point[0], point[1])
+        move_ms = None
+        if speed_mod is not None:
+            try:
+                move_ms = int(speed_mod.profile().get("move_ms") or 0)
+            except Exception:
+                move_ms = None
+        if _accepts_kwargs(inp.move, "duration_ms"):
+            res = inp.move(point[0], point[1], duration_ms=move_ms)
+        else:
+            res = inp.move(point[0], point[1])
     err = _backend_failure(res)
     if err:
         return _error_result(err, refused=True, target=target,
@@ -2244,8 +2417,11 @@ def _drag_action(ctx, spec, opts):
     before_ms = (time.monotonic() - snap_t0) * 1000.0 if before is not None else None
     before_fg = foreground
     before_cursor = _cursor_of(ctx)
-    # 起点和终点都必须在合法屏幕坐标，且各自属于前台进程或外壳表面（N-02）。
-    pre_err = _precheck_pointer(ctx, [(fx, fy), (tx, ty)], before_fg, mode="drag")
+    # 起点必须在当前前台 pid 或外壳表面；终点默认同样要求，仅当命中护栏策略
+    # cross_app_drag_targets 白名单时才允许跨应用落点（N-02 + 跨应用拖放）。
+    pre_state = {}
+    pre_err = _precheck_pointer(ctx, [(fx, fy), (tx, ty)], before_fg, mode="drag",
+                                state=pre_state)
     if pre_err:
         return _error_result(pre_err,
                              refused=pre_err.get("code") in ("guard_blocked", "foreground_required"),
@@ -2253,12 +2429,45 @@ def _drag_action(ctx, spec, opts):
                                      "x": tx, "y": ty},
                              foreground=_brief_window(ctx, _foreground_window(ctx)),
                              notes=notes or None)
-    res = inp.drag(fx, fy, tx, ty, spec.get("duration_ms", 300))
+    cancel_check = opts.get("_cancel_check")
+    if _is_fake_backend(inp):
+        fake_kwargs = {}
+        if cancel_check is not None and _accepts_kwargs(inp.drag, "cancel_check"):
+            fake_kwargs["cancel_check"] = cancel_check
+        res = inp.drag(fx, fy, tx, ty, spec.get("duration_ms", 300), **fake_kwargs)
+    else:
+        fg_pid = pre_state.get("foreground_pid")
+        if fg_pid is None:
+            return _error_result(
+                _fail("engine_error",
+                      "无法读取前台窗口的进程 pid，无法在松手前复核拖拽落点；"
+                      "已拒绝动作（未发送任何键鼠事件）。"),
+                refused=True,
+                target={"kind": "drag", "from": from_target, "to": to_target,
+                        "x": tx, "y": ty},
+                foreground=_brief_window(ctx, _foreground_window(ctx)),
+                notes=notes or None,
+            )
+
+        def _pre_drop(x, y):
+            # 光标已到终点、左键仍按下时再查一次落点；不通过由 input 后端负责
+            # 先把光标移回起点再松开左键（不会把内容丢进未授权窗口）。
+            return _verify_drop_point(ctx, x, y, fg_pid)
+
+        drag_kwargs = {}
+        if _accepts_kwargs(inp.drag, "pre_drop"):
+            drag_kwargs["pre_drop"] = _pre_drop
+        if cancel_check is not None and _accepts_kwargs(inp.drag, "cancel_check"):
+            drag_kwargs["cancel_check"] = cancel_check
+        res = inp.drag(fx, fy, tx, ty, spec.get("duration_ms", 300), **drag_kwargs)
     err = _backend_failure(res)
     if err:
-        return _error_result(err, refused=True,
+        # 用户接管/暂停中止不是护栏拒绝；不要标 refused（否则 render 会说「没有发送任何键鼠事件」）。
+        paused_mid = err.get("code") == "user_paused"
+        return _error_result(err, refused=not paused_mid,
                              target={"kind": "drag", "from": from_target, "to": to_target, "x": tx, "y": ty},
-                             foreground=_brief_window(ctx, foreground))
+                             foreground=_brief_window(ctx, foreground),
+                             cursor=res.get("cursor") if isinstance(res, dict) else None)
     cur, ferr = _verify_cursor(ctx, tx, ty)
     if ferr:
         return _error_result(ferr, refused=True,
@@ -2313,9 +2522,15 @@ def _type_action(ctx, spec, opts):
         now_hwnd = _win_hwnd(now) if now is not None else None
         return now_hwnd is not None and int(now_hwnd) == int(guard_hwnd)
 
+    cancel_check = opts.get("_cancel_check")
+    type_kwargs = {
+        "pace": spec.get("pace"), "cps": spec.get("cps"),
+        "keep_foreground": None if _is_fake_backend(inp) else _focus_ok,
+    }
+    if cancel_check is not None and _accepts_kwargs(inp.type_text, "cancel_check"):
+        type_kwargs["cancel_check"] = cancel_check
     res = inp.type_text(spec["text"], spec.get("submit", False), spec.get("replace", False),
-                        pace=spec.get("pace"), cps=spec.get("cps"),
-                        keep_foreground=None if _is_fake_backend(inp) else _focus_ok)
+                        **type_kwargs)
     err = _backend_failure(res)
     if err:
         # 部分字符已经发出时不能再写“没有发送任何键鼠事件”（render 的 refused 文案）。
@@ -2323,7 +2538,7 @@ def _type_action(ctx, spec, opts):
         partial = 0
         if isinstance(detail, dict):
             partial = int(detail.get("sent_chars") or detail.get("sent_events") or 0)
-        return _error_result(err, refused=(partial == 0),
+        return _error_result(err, refused=(partial == 0 and err.get("code") != "user_paused"),
                              target={"kind": "keyboard", "text_len": len(spec["text"])},
                              foreground=_brief_window(ctx, foreground))
     after = _settle_then_after(ctx, opts, vis_enabled, before, "window",
@@ -2407,23 +2622,28 @@ def _focus_action(ctx, spec, opts):
     if w32 is None or not hasattr(w32, "find_window"):
         return _error_result(_fail("unsupported", "win32 模块不可用，无法执行 focus_window。"))
     target_spec = _validate_focus_target(spec, spec.get("action", "focus_window"))
-    try:
-        win = w32.find_window(title_contains=target_spec["title_contains"],
-                              hwnd=target_spec["hwnd"], pid=target_spec["pid"],
-                              foreground=False)
-    except TypeError:
+    win = None
+    for kwargs in (
+        {"title_contains": target_spec["title_contains"], "hwnd": target_spec["hwnd"],
+         "pid": target_spec["pid"], "foreground": False, "include_hidden": True},
+        {"title_contains": target_spec["title_contains"], "hwnd": target_spec["hwnd"],
+         "pid": target_spec["pid"], "foreground": False},
+        {"title_contains": target_spec["title_contains"], "hwnd": target_spec["hwnd"],
+         "pid": target_spec["pid"]},
+    ):
         try:
-            win = w32.find_window(title_contains=target_spec["title_contains"],
-                                  hwnd=target_spec["hwnd"], pid=target_spec["pid"])
+            win = w32.find_window(**kwargs)
+            break
+        except TypeError:
+            continue
         except Exception as exc:
             return _error_result(_fail("engine_error", f"查找窗口失败：{exc}"))
-    except Exception as exc:
-        return _error_result(_fail("engine_error", f"查找窗口失败：{exc}"))
     win_dict = _window_dict(ctx, win)
     if not win_dict or not _win_hwnd(win_dict):
+        desc = target_spec.get("title_contains") or (f"hwnd={target_spec['hwnd']}" if target_spec.get("hwnd") else f"pid={target_spec['pid']}")
         return _error_result(_fail(
             "not_found",
-            f"没有找到标题包含「{target_spec['title_contains']}」的窗口。请先 cu_probe windows 看看。",
+            f"没有找到窗口「{desc}」。请先 probe kind=windows 看看。",
         ))
     guard_err = _guard_check_window(ctx, win_dict)
     if guard_err:
@@ -2437,7 +2657,8 @@ def _focus_action(ctx, spec, opts):
         notes = [f"set_foreground 抛异常：{exc}"]
     else:
         notes = []
-    _settle(max(opts["settle_ms"], 150))
+    already_fg = before_fg is not None and _win_hwnd(before_fg) == hwnd
+    _settle(min(opts["settle_ms"], 40) if already_fg else max(opts["settle_ms"], 150))
     after_fg = _foreground_window(ctx)
     focused = bool(after_fg is not None and _win_hwnd(after_fg) == hwnd)
     changed = None
@@ -2699,7 +2920,7 @@ def _check_expect_once(ctx, exp, state):
     return False, {}, _fail("bad_args", f"未知 expect 条件：{kind!r}")
 
 
-def _poll_expect(ctx, exp, default_timeout_ms):
+def _poll_expect(ctx, exp, default_timeout_ms, cancel_check=None):
     timeout_ms = max(1, int(_expect_timeout(exp, default_timeout_ms)))
     interval_ms = max(MIN_EXPECT_INTERVAL_MS, int(_expect_interval(exp)))
     started = time.monotonic()
@@ -2707,11 +2928,33 @@ def _poll_expect(ctx, exp, default_timeout_ms):
     polls = 0
     state = {}
     last_detail = {}
+
+    def _cancelled():
+        if cancel_check is None:
+            return False
+        try:
+            return bool(cancel_check())
+        except Exception:
+            return False
+
+    def _cancelled_result(detail=None):
+        return {
+            "ok": False, "condition": _exp_label(exp), "matched": False,
+            "cancelled": True, "reason": "user_took_over",
+            "polls": polls,
+            "elapsed_ms": int(round((time.monotonic() - started) * 1000)),
+            "detail": detail if detail is not None else (last_detail or {}),
+        }
+
     while True:
         polls += 1
+        if _cancelled():
+            return _cancelled_result()
         matched, detail, error = _check_expect_once(ctx, exp, state)
         last_detail = detail or last_detail
         elapsed = int(round((time.monotonic() - started) * 1000))
+        if _cancelled():
+            return _cancelled_result(detail)
         if matched:
             return {"ok": True, "condition": _exp_label(exp), "matched": True,
                     "polls": polls, "elapsed_ms": elapsed, "detail": detail}
@@ -2729,13 +2972,25 @@ def _poll_expect(ctx, exp, default_timeout_ms):
                           "message": f"等待 {_exp_label(exp)} 条件超时（{timeout_ms}ms，"
                                      f"轮询 {polls} 次）"},
             }
-        time.sleep(min(interval_ms, max(1, int((deadline - now) * 1000))) / 1000.0)
+        wait_ms = min(interval_ms, max(1, int((deadline - now) * 1000)))
+        if cancel_check is None:
+            time.sleep(wait_ms / 1000.0)
+        else:
+            # 分段等待：expect 轮询期间用户一动键鼠就尽快退出（不必等满 interval）
+            end = now + wait_ms / 1000.0
+            while True:
+                if _cancelled():
+                    return _cancelled_result()
+                left = end - time.monotonic()
+                if left <= 0:
+                    break
+                time.sleep(min(0.02, left))
 
 
-def _safe_poll_expect(ctx, exp, default_timeout_ms):
+def _safe_poll_expect(ctx, exp, default_timeout_ms, cancel_check=None):
     """expect 评估异常绝不能把动作判失败，也不能让 server 崩。"""
     try:
-        return _poll_expect(ctx, exp, default_timeout_ms)
+        return _poll_expect(ctx, exp, default_timeout_ms, cancel_check=cancel_check)
     except Exception as exc:
         _warn(f"expect 评估异常：{exc!r}")
         return {"ok": False, "timeout": False,
@@ -2789,6 +3044,166 @@ def _skipped_result(index, spec):
     }
 
 
+_POST_VIEW_KEYS = (
+    "shot", "image", "screen", "capture", "scale", "downsampled", "window",
+    "controls", "texts", "marks", "anchors", "ocr", "notes", "timings", "cached",
+)
+
+
+def _post_stable_ms(ctx):
+    try:
+        value = int(os.environ.get("CU_LENS_ACT_STABLE_MS", "300"))
+    except Exception:
+        value = 300
+    return max(20, min(3000, value))
+
+
+def _pre_state_for_post(ctx):
+    """动作前状态（用于动作后变化摘要）：只取已有帧，不额外抓屏/读前台。
+
+    优先活帧缓冲；活帧线程在热缓存抓帧期间会让位，因此再回退到热缓存最近一次
+    后台抓到的帧（默认配置下最常见路径也能拿到动作前画面）。
+    """
+    frame = None
+    live = getattr(ctx, "live", None)
+    if live is not None and getattr(live, "enabled", False):
+        try:
+            frame = live.latest(max_age_ms=800)
+        except Exception:
+            frame = None
+    if frame is None:
+        hot = getattr(ctx, "hot", None)
+        getter = getattr(hot, "latest_frame", None) if hot is not None else None
+        if callable(getter):
+            try:
+                frame = getter(max_age_ms=800)
+            except Exception:
+                frame = None
+    if not frame:
+        return None
+    image = frame.get("image")
+    win = frame.get("window") if isinstance(frame.get("window"), dict) else None
+    return {
+        "image": image.copy() if image is not None else None,
+        "window": {
+            "hwnd": win.get("hwnd"), "title": win.get("title"),
+            "process": win.get("process") or win.get("class"),
+        } if win else None,
+    }
+
+
+def _brief_win_info(win):
+    if not isinstance(win, dict):
+        return None
+    return {
+        "hwnd": win.get("hwnd"),
+        "title": win.get("title"),
+        "process": win.get("process") or win.get("class"),
+    }
+
+
+def _post_capture(ctx, opts, pre_state, cancel_check=None):
+    """动作后同轮回帧：等画面稳定 → 复用 see 管线分析 → 变化摘要。"""
+    pre_image = (pre_state or {}).get("image") if isinstance(pre_state, dict) else None
+    pre_window = (pre_state or {}).get("window") if isinstance(pre_state, dict) else None
+    live = getattr(ctx, "live", None)
+    live_enabled = bool(live is not None and getattr(live, "enabled", False))
+    stable_info = None
+    if live_enabled:
+        try:
+            base_seq = live.mark_seq()
+            _, info = live.wait_stable(base_seq, timeout_ms=_post_stable_ms(ctx))
+            stable_info = dict(info or {})
+        except Exception:
+            stable_info = {"error": "wait_stable_failed"}
+    if callable(cancel_check):
+        try:
+            if cancel_check():
+                return None, None, stable_info, "用户已接管，跳过动作后取图"
+        except Exception:
+            pass
+    see_fn = getattr(ctx, "see_fn", None)
+    if not callable(see_fn):
+        return None, None, None, "见后拍摄未启用（没有 see_fn）"
+    # marks=True：动作后画面也要带编号徽章/控件/文本，模型才能直接按新编号继续点。
+    post_args = {"target": "foreground", "settle_ms": 0, "include_chrome": False,
+                 "marks": True, "ocr": True}
+    if not live_enabled:
+        # 没有活帧可等稳定时退回 see 的 settle 等待（短超时，避免每次 act 长时间空等）
+        post_args["settle_ms"] = min(_post_stable_ms(ctx), 300)
+    if opts.get("post_max_width") is not None:
+        post_args["max_width"] = int(opts["post_max_width"])
+    if opts.get("post_max_texts") is not None:
+        post_args["max_texts"] = int(opts["post_max_texts"])
+    if opts.get("post_max_controls") is not None:
+        post_args["max_controls"] = int(opts["post_max_controls"])
+    session = opts.get("session") or getattr(ctx, "session", None)
+    if session:
+        post_args["session"] = session
+    try:
+        before_shot = _last_shot(ctx) or {}
+        before_shot_raw = before_shot.get("raw_path")
+        post = see_fn(post_args)
+    except Exception as exc:
+        return None, None, stable_info, f"动作后取图失败：{exc}"
+    if not isinstance(post, dict):
+        return None, None, stable_info, "动作后取图返回了非对象"
+    view = {key: post.get(key) for key in _POST_VIEW_KEYS if key in post}
+    # 前后帧 diff 摘要
+    summary = {
+        "changed": None,
+        "ratio": None,
+        "regions": [],
+        "focus_changed": None,
+        "before_window": _brief_win_info(pre_window),
+        "after_window": None,
+        "stable": stable_info,
+    }
+    after_shot = _last_shot(ctx) or {}
+    after_win = post.get("window")
+    if isinstance(after_win, dict) and after_win:
+        summary["after_window"] = _brief_win_info(after_win)
+    else:
+        after_fg = _foreground_window(ctx)
+        summary["after_window"] = _brief_window(ctx, after_fg) if after_fg is not None else None
+    try:
+        before_hwnd = pre_window.get("hwnd") if isinstance(pre_window, dict) else None
+        after_hwnd = (summary["after_window"] or {}).get("hwnd")
+        if before_hwnd is not None and after_hwnd is not None:
+            summary["focus_changed"] = int(before_hwnd) != int(after_hwnd)
+    except Exception:
+        pass
+    try:
+        after_image = None
+        # 用动作后这次实际分析的那张原图，保证 diff 与 post 画面一致
+        raw_path = after_shot.get("raw_path")
+        if after_shot is before_shot and raw_path and raw_path == before_shot_raw:
+            raw_path = None
+        if raw_path:
+            from PIL import Image as _Image
+            after_image = _Image.open(raw_path).convert("RGB")
+            after_image.load()
+        elif live_enabled:
+            frame = live.latest(max_age_ms=800)
+            if frame is not None:
+                after_image = frame.get("image")
+        if pre_image is not None and after_image is not None:
+            vis = _mod(ctx, "vis")
+            before_snap = vis.capture_snapshot(pre_image)
+            after_snap = vis.capture_snapshot(after_image)
+            diff = vis.diff(before_snap, after_snap)
+            if isinstance(diff, dict):
+                summary["changed"] = diff.get("changed")
+                ratio = diff.get("ratio")
+                summary["ratio"] = round(float(ratio), 6) if isinstance(ratio, (int, float)) else None
+                regions = diff.get("regions")
+                if isinstance(regions, list):
+                    summary["regions"] = regions[:3]
+    except Exception as exc:
+        summary["diff_error"] = str(exc)
+    return view, summary, stable_info, None
+
+
 def run(ctx, args) -> dict:
     """cu_act 入口。参数错误抛 ValueError；运行时失败写入 results，不抛。"""
     started = time.monotonic()
@@ -2796,37 +3211,169 @@ def run(ctx, args) -> dict:
     results = []
     stopped = False
     executed = []
+    user_took = False
+    req_cancelled = False
+    req_check = reqcancel.checker(args)
+
+    def _req_aborted():
+        if req_check is None:
+            return False
+        try:
+            return bool(req_check())
+        except Exception:
+            return False
+
+    def _note_req_cancel():
+        nonlocal req_cancelled, stopped
+        req_cancelled = True
+        stopped = True
+
+    if _req_aborted():
+        _note_req_cancel()
+
+    tk = getattr(ctx, "takeover", None)
+    tk_cancel = None
+    if tk is not None:
+        if tk.is_paused() and not req_cancelled:
+            state = tk.status() if hasattr(tk, "status") else {}
+            kind = state.get("kind") or "panic"
+            return {
+                "ok": False,
+                "paused": True,
+                "took_over": kind == "took_over",
+                "stopped": True,
+                "results": [],
+                "error": {
+                    "code": "user_paused",
+                    "message": "用户已按急停/点停止按钮，lens 输入处于暂停状态，等待恢复（Ctrl+Alt+X 或 lens_status action=resume）。",
+                    "detail": {"reason": kind, "paused_reason": state.get("reason")},
+                },
+                "timings": {"total_ms": int(round((time.monotonic() - started) * 1000))},
+            }
+        arm_seq = tk.baseline() if callable(getattr(tk, "baseline", None)) else tk.mark()
+        cc_fn = getattr(tk, "cancel_check", None)
+        tk_cancel = cc_fn(arm_seq) if callable(cc_fn) else None
+    else:
+        arm_seq = None
+    if req_check is not None:
+        base_cancel = tk_cancel
+
+        def _combined_cancel(base=base_cancel, req=req_check):
+            try:
+                if req():
+                    return True
+            except Exception:
+                pass
+            if base is not None:
+                try:
+                    return bool(base())
+                except Exception:
+                    return False
+            return False
+
+        opts["_cancel_check"] = _combined_cancel
+    else:
+        opts["_cancel_check"] = tk_cancel
+
+    pre_state = _pre_state_for_post(ctx) if opts.get("return_image", True) else None
+    inter_ms = 0
+    if speed_mod is not None:
+        try:
+            inter_ms = int(speed_mod.profile().get("inter_action_ms") or 0)
+        except Exception:
+            inter_ms = 0
+
+    def _note_takeover():
+        nonlocal user_took, stopped
+        user_took = True
+        stopped = True
+        if tk is not None and not tk.is_paused():
+            try:
+                tk.note_user_activity()
+            except Exception:
+                pass
+
     for index, spec in enumerate(opts["actions"]):
+        if not req_cancelled and _req_aborted():
+            _note_req_cancel()
         if stopped:
             result = _skipped_result(index, spec)
+            if req_cancelled and not user_took:
+                result["reason"] = "调用已取消，本动作未执行"
             results.append(result)
             _audit(ctx, result, spec, opts)
             continue
+        if tk is not None:
+            if tk.is_paused() or (arm_seq is not None and tk.activity_since(arm_seq)):
+                _note_takeover()
+                result = _skipped_result(index, spec)
+                result["reason"] = "user_took_over"
+                results.append(result)
+                _audit(ctx, result, spec, opts)
+                continue
         action_started = time.monotonic()
         result = _execute_action(ctx, spec, opts)
         result.setdefault("action", spec.get("action"))
         result["index"] = index
         # elapsed_ms 只算动作本身；expect 的等待时间单独记在 expect.elapsed_ms
         result["elapsed_ms"] = int(round((time.monotonic() - action_started) * 1000))
+        err_obj = result.get("error") if isinstance(result.get("error"), dict) else None
+        if not result.get("ok") and err_obj and err_obj.get("code") == "user_paused":
+            if _req_aborted():
+                _note_req_cancel()
+            else:
+                _note_takeover()
+        if not req_cancelled and _req_aborted():
+            _note_req_cancel()
+        if tk is not None and not user_took and not req_cancelled:
+            if tk.is_paused() or (arm_seq is not None and tk.activity_since(arm_seq)):
+                _note_takeover()
         expect_spec = spec.get("_expect")
         if expect_spec is not None:
-            if result.get("ok"):
-                result["expect"] = _safe_poll_expect(ctx, expect_spec,
-                                                     opts["expect_timeout_ms"])
+            if result.get("ok") and not user_took and not req_cancelled:
+                result["expect"] = _safe_poll_expect(
+                    ctx, expect_spec, opts["expect_timeout_ms"],
+                    cancel_check=opts.get("_cancel_check"))
+                if isinstance(result["expect"], dict) and result["expect"].get("cancelled"):
+                    if not req_cancelled and _req_aborted():
+                        _note_req_cancel()
+                        result["expect"]["reason"] = "cancelled"
+                    if tk is not None and not user_took and not req_cancelled:
+                        if tk.is_paused() or (arm_seq is not None and tk.activity_since(arm_seq)):
+                            _note_takeover()
             else:
-                result["expect"] = {"ok": False, "skipped": True,
-                                    "reason": "动作未成功执行，跳过 expect"}
+                reason = ("调用已取消，跳过 expect" if req_cancelled
+                          else ("用户已接管，跳过 expect" if user_took
+                                else "动作未成功执行，跳过 expect"))
+                result["expect"] = {"ok": False, "skipped": True, "reason": reason}
         results.append(result)
         _audit(ctx, result, spec, opts)
         if result.get("ok"):
             executed.append(result)
-        elif opts["stop_on_error"]:
+        elif opts["stop_on_error"] or user_took or req_cancelled:
             stopped = True
+        if not stopped and inter_ms > 0 and index < len(opts["actions"]) - 1:
+            time.sleep(inter_ms / 1000.0)
+
     top_expect = None
     batch_expect = None
     if opts.get("expect") is not None:
-        if executed:
-            top_expect = _safe_poll_expect(ctx, opts["expect"], opts["expect_timeout_ms"])
+        if not req_cancelled and _req_aborted():
+            _note_req_cancel()
+        if tk is not None and not user_took and not req_cancelled:
+            if tk.is_paused() or (arm_seq is not None and tk.activity_since(arm_seq)):
+                _note_takeover()
+        if executed and not user_took and not req_cancelled:
+            top_expect = _safe_poll_expect(
+                ctx, opts["expect"], opts["expect_timeout_ms"],
+                cancel_check=opts.get("_cancel_check"))
+            if isinstance(top_expect, dict) and top_expect.get("cancelled"):
+                if not req_cancelled and _req_aborted():
+                    _note_req_cancel()
+                    top_expect["reason"] = "cancelled"
+                if tk is not None and not user_took and not req_cancelled:
+                    if tk.is_paused() or (arm_seq is not None and tk.activity_since(arm_seq)):
+                        _note_takeover()
             last = executed[-1]
             if "expect" in last:
                 # 最后一条动作自己也有 expect：顶层结果单独放 batch_expect，不能覆盖。
@@ -2834,21 +3381,84 @@ def run(ctx, args) -> dict:
             else:
                 last["expect"] = top_expect
         else:
-            top_expect = {"ok": False, "skipped": True,
-                          "reason": "没有成功执行的动作，跳过 expect"}
+            reason = ("调用已取消，跳过 expect" if req_cancelled
+                      else ("用户已接管，跳过 expect" if user_took
+                            else "没有成功执行的动作，跳过 expect"))
+            top_expect = {"ok": False, "skipped": True, "reason": reason}
             batch_expect = top_expect
-    all_ok = all(bool(item.get("ok")) for item in results)
+
+    post_view = None
+    change_summary = None
+    post_note = None
+    if not req_cancelled and _req_aborted():
+        _note_req_cancel()
+    if opts.get("return_image", True) and executed and not user_took and not req_cancelled:
+        if tk is not None:
+            if tk.is_paused() or (arm_seq is not None and tk.activity_since(arm_seq)):
+                _note_takeover()
+    if opts.get("return_image", True) and executed and not user_took and not req_cancelled:
+        try:
+            post_view, change_summary, _stable, post_note = _post_capture(
+                ctx, opts, pre_state,
+                cancel_check=opts.get("_cancel_check"))
+        except Exception as exc:
+            post_note = f"动作后取图失败：{exc}"
+        if not req_cancelled and _req_aborted():
+            _note_req_cancel()
+            post_view = None
+            change_summary = None
+            post_note = "调用已取消，跳过动作后取图"
+        # 后置取图/等待期间用户动了键鼠：同样算接管，丢弃本次 post
+        if tk is not None and not user_took and not req_cancelled:
+            if tk.is_paused() or (arm_seq is not None and tk.activity_since(arm_seq)):
+                _note_takeover()
+                post_view = None
+                change_summary = None
+                post_note = post_note or "用户已接管，跳过动作后取图"
+
+    all_ok = (not user_took) and (not req_cancelled) and all(bool(item.get("ok")) for item in results)
     payload = {
         "ok": all_ok,
-        "shot": (_last_shot(ctx) or {}).get("shot"),
+        "shot": ((post_view or {}).get("shot") if isinstance(post_view, dict) else None)
+                or (_last_shot(ctx) or {}).get("shot"),
         "stopped": stopped,
         "results": results,
         "timings": {"total_ms": int(round((time.monotonic() - started) * 1000))},
     }
+    if user_took:
+        state = tk.status() if tk is not None and hasattr(tk, "status") else {}
+        kind = state.get("kind") or "took_over"
+        payload["ok"] = False
+        payload["paused"] = True
+        payload["took_over"] = kind == "took_over"
+        if kind == "panic":
+            message = "用户已按急停/屏上停止按钮：lens 操作已暂停，等待恢复（Ctrl+Alt+X 或 lens_status action=resume）。"
+        else:
+            message = "检测到用户输入：用户已接管，已中止后续动作并暂停。等待恢复（Ctrl+Alt+X 或 lens_status action=resume）。"
+        payload["error"] = {
+            "code": "user_paused",
+            "message": message,
+            "detail": {"reason": kind, "paused_reason": state.get("reason") or message},
+        }
+    elif req_cancelled:
+        payload["ok"] = False
+        payload["cancelled"] = True
+        payload["stopped"] = True
+        payload["error"] = {
+            "code": "cancelled",
+            "message": "调用已取消：动作已中止，后续动作未执行。",
+            "detail": {"reason": "cancelled"},
+        }
     if top_expect is not None:
         payload["expect"] = top_expect
     if batch_expect is not None:
         payload["batch_expect"] = batch_expect
+    if post_view is not None:
+        payload["post"] = post_view
+    if change_summary is not None:
+        payload["change_summary"] = change_summary
+    if post_note:
+        payload["post_note"] = post_note
     return payload
 
 

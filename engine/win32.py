@@ -47,6 +47,7 @@ MONITOR_DEFAULTTOPRIMARY = 1
 MONITORINFOF_PRIMARY = 1
 MDT_EFFECTIVE_DPI = 0
 DWMWA_EXTENDED_FRAME_BOUNDS = 9
+SW_SHOW = 5
 SW_RESTORE = 9
 GA_ROOT = 2
 
@@ -658,7 +659,8 @@ def _select_candidate(candidates: list[int], fg_hwnd: int) -> int | None:
     return candidates[0]
 
 
-def find_window(title_contains=None, hwnd=None, pid=None, foreground: bool = False) -> dict | None:
+def find_window(title_contains=None, hwnd=None, pid=None, foreground: bool = False,
+                include_hidden: bool = False) -> dict | None:
     """按标题/句柄/pid/前台查找一个顶层窗口，返回 :func:`window_info` 结构。
 
     优先级：``foreground`` > ``hwnd`` > ``pid`` > ``title_contains``。
@@ -686,7 +688,7 @@ def find_window(title_contains=None, hwnd=None, pid=None, foreground: bool = Fal
         def _by_pid(handle, lparam):
             try:
                 handle = int(handle or 0)
-                if not handle or not user32.IsWindowVisible(wt.HWND(handle)):
+                if not handle or (not include_hidden and not user32.IsWindowVisible(wt.HWND(handle))):
                     return True
                 if window_pid(handle) != pid:
                     return True
@@ -712,7 +714,7 @@ def find_window(title_contains=None, hwnd=None, pid=None, foreground: bool = Fal
     def _by_title(handle, lparam):
         try:
             handle = int(handle or 0)
-            if not handle or not user32.IsWindowVisible(wt.HWND(handle)):
+            if not handle or (not include_hidden and not user32.IsWindowVisible(wt.HWND(handle))):
                 return True
             title = window_text(handle)
             if title and needle_cf in title.casefold():
@@ -725,6 +727,11 @@ def find_window(title_contains=None, hwnd=None, pid=None, foreground: bool = Fal
     if not matches:
         return None
     fg_hwnd = foreground_window()
+    if include_hidden:
+        try:
+            matches.sort(key=lambda item: 0 if user32.IsWindowVisible(wt.HWND(item[0])) else 1)
+        except Exception:
+            pass
     exact = [item for item in matches if item[1].casefold() == needle_cf]
     candidates = [item[0] for item in exact] or [item[0] for item in matches]
     chosen = _select_candidate(candidates, fg_hwnd)
@@ -758,6 +765,8 @@ def set_foreground(hwnd) -> bool:
     try:
         if user32.IsIconic(wt.HWND(hwnd)):
             user32.ShowWindow(wt.HWND(hwnd), SW_RESTORE)
+        elif not user32.IsWindowVisible(wt.HWND(hwnd)):
+            user32.ShowWindow(wt.HWND(hwnd), SW_SHOW)
         if user32.SetForegroundWindow(wt.HWND(hwnd)) and is_foreground(hwnd):
             return True
     except Exception:

@@ -163,9 +163,9 @@ python tools/memory_cli.py --home "..." seed --file fixtures/seed/lens_lessons.j
 - `seed --file fixtures/seed/lens_lessons.json` 批量导入种子；**种子是可选的，不会自动导入**，先加 `--dry-run` 校验。
 - 退出码：0 正常，1 运行错误，2 参数错误。
 
-## 9. 与 WorkBuddy 式「旧事务当现状」的区别
+## 9. 与「旧事务当现状」式记忆做法的区别
 
-| WorkBuddy 式做法 | Lens Memory v2.1 |
+| 旧式做法 | Lens Memory v2.1 |
 |---|---|
 | 纯文本条目，没有有效期 | 8 种类型，各有 TTL；`activity` 硬过期 |
 | 旧事务继续被当成「当前」 | `activity` 过期即不进默认检索、不进卡片；同 `topic` 自动取代 |

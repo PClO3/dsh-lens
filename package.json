@@ -1,17 +1,21 @@
 {
-  "name": "dsh-cu-lens",
-  "version": "1.8.3",
+  "name": "dsh-lens",
+  "version": "1.14.0",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "description": "Vision/OCR-based screen control for DSH with self-editable workspace harness and workspace tool packs (sandboxed via DSH).",
   "exports": {
     ".": "./index.js",
+    "./client": "./lib/client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
   "scripts": {
-    "test": "node test/plugin.test.mjs && node test/harness.test.mjs && node test/toolkits.test.mjs"
+    "test": "node test/plugin.test.mjs && node test/harness.test.mjs && node test/toolkits.test.mjs && node test/hotkeys.test.mjs && node test/flows.test.mjs && node test/settings.test.mjs && node test/guardrails.test.mjs",
+    "test:all": "node tools/run_tests.mjs",
+    "test:node": "node tools/run_tests.mjs --only node",
+    "test:py": "node tools/run_tests.mjs --only py"
   },
   "files": [
     "index.js",
@@ -34,6 +38,9 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
     }
   }
 }

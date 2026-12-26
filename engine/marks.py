@@ -1,4 +1,4 @@
-"""dsh-cu-lens · 控件编号表 / OCR 文本清单 / ix-iy 坐标换算。
+"""dsh-lens · 控件编号表 / OCR 文本清单 / ix-iy 坐标换算。
 
 PROTOCOL §B marks.py 的契约：
     build(capture_rect, image_size, scale, ocr_lines, controls, max_texts, max_controls)
@@ -199,7 +199,7 @@ def build(capture_rect, image_size, scale, ocr_lines, controls,
     if max_texts and max_texts > 0 and len(raw_lines) > int(max_texts):
         keep_texts = raw_lines[: int(max_texts)]
         notes.append(f"文本清单已截断：只保留前 {int(max_texts)} 行（共 {len(raw_lines)} 行）；"
-                     f"可用 cu_probe(kind=ocr) 或调大 max_texts 取更多")
+                     f"可用 lens_probe(kind=ocr) 或调大 max_texts 取更多")
     for i, ln in enumerate(keep_texts, 1):
         texts.append({"i": i, "text": ln["text"], "x": ln["x"], "y": ln["y"],
                       "w": ln["w"], "h": ln["h"], "words": ln["words"]})

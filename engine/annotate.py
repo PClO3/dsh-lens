@@ -1,4 +1,4 @@
-"""dsh-cu-lens · 标注图渲染（红框 + 编号徽章 + Lanczos 降采样）。
+"""dsh-lens · 标注图渲染（红框 + 编号徽章 + Lanczos 降采样）。
 
 PROTOCOL §B annotate.py 的契约：
     render(src_png, controls, out_png, max_width) -> {"path", "width", "height"}

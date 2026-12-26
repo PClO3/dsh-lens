@@ -1,4 +1,4 @@
-// dsh-cu-lens · 放权层（工作区自设 harness）单测
+// dsh-lens · 放权层（工作区自设 harness）单测
 //
 // 运行：node test/harness.test.mjs
 // 末行固定输出 RESULT harness pass=N fail=M。
@@ -26,7 +26,7 @@ import {
 import { normalizeConfig } from '../lib/config.js';
 import { createMockHost } from './mock-host.mjs';
 
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-cu-lens-harness-test-'));
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lens-harness-test-'));
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FAKE_ENGINE = path.join(HERE, 'fake-engine.mjs');
 
@@ -356,7 +356,7 @@ await test('插件集成：lens_harness tool 注册、status/reload 输出与系
     const context = { agent: { session: { id: 's_integration' } } };
     assert.equal(section.text(context), '', '没有文件时应为空');
     // 注入提示段包含第 15 条放权层说明
-    const usage = host.sections.find((item) => item.name === 'dsh-cu-lens-usage');
+    const usage = host.sections.find((item) => item.name === 'dsh-lens-usage');
     assertIncludes(usage.text, '.lens/HARNESS.md');
     assertIncludes(usage.text, '.lens/tools/');
     assertIncludes(usage.text, '均为软规则');
@@ -428,7 +428,7 @@ await test('插件集成：harnessInject=false 关闭段与工具；systemPrompt
   try {
     assert.equal(off.host.tools.has(HARNESS_TOOL_NAME), false);
     assert.equal(off.host.sections.some((item) => item.name === HARNESS_SECTION_NAME), false);
-    assert.deepEqual(off.host.sections.map((item) => item.name).sort(), ['dsh-cu-lens-memory', 'dsh-cu-lens-usage']);
+    assert.deepEqual(off.host.sections.map((item) => item.name).sort(), ['dsh-lens-flows', 'dsh-lens-memory', 'dsh-lens-rules', 'dsh-lens-usage']);
   } finally {
     off.host.dispose();
     off.host.cleanup();

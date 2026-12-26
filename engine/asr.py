@@ -152,7 +152,7 @@ def _post(body: bytes, content_type: str, key: str, endpoint: str, timeout: floa
             "Authorization": "Bearer %s" % key,
             "Content-Type": content_type,
             "Accept": "application/json",
-            "User-Agent": "dsh-cu-lens/audio",
+            "User-Agent": "dsh-lens/audio",
         },
     )
     with urllib.request.urlopen(request, timeout=timeout) as response:

@@ -83,7 +83,22 @@ class RecordingBackend:
         self.events.append(event)
         return {"ok": True, "cursor": self.cursor(), "moved": False}
 
-    def drag(self, x1, y1, x2, y2, duration_ms=300):
+    def drag(self, x1, y1, x2, y2, duration_ms=300, pre_drop=None):
+        # 模拟真实后端：光标到终点、松手前回调 pre_drop 复核落点；不通过则取消
+        # 拖放（不记录完成 drag，光标移回起点）。
+        if pre_drop is not None:
+            abort = pre_drop(int(x2), int(y2))
+            if abort:
+                self.events.append({"type": "drag_aborted",
+                                    "from": {"x": int(x1), "y": int(y1)},
+                                    "to": {"x": int(x2), "y": int(y2)},
+                                    "code": (abort or {}).get("code") if isinstance(abort, dict) else None})
+                self._move(x1, y1)
+                res = {"ok": False, "cursor": self.cursor(), "moved": False}
+                if isinstance(abort, dict):
+                    res.update(abort)
+                res["ok"] = False
+                return res
         self.events.append({"type": "drag", "from": {"x": int(x1), "y": int(y1)},
                             "to": {"x": int(x2), "y": int(y2)}})
         self._move(x2, y2)
@@ -1240,3 +1255,281 @@ class TestR1_19ProbeAudit(BaseCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+# ---------------------------------------------------------------------------
+# 跨应用拖放白名单（cross_app_drag_targets）与松手前复核
+# ---------------------------------------------------------------------------
+
+class _SwitchDropWin32(PointMapWin32):
+    """预检和松手前复核对同一坐标返回不同窗口（模拟拖拽途中落点被换掉）。"""
+
+    def __init__(self, *args, switch_point=None, override_hwnd=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.switch_point = switch_point
+        self.override_hwnd = override_hwnd
+        self._hits = {}
+
+    def window_from_point(self, x, y):
+        key = (int(x), int(y))
+        self._hits[key] = self._hits.get(key, 0) + 1
+        if key == self.switch_point and self._hits[key] >= 2:
+            return self.override_hwnd
+        return super().window_from_point(x, y)
+
+
+class TestCrossAppDrag(BaseCase):
+    """跨应用拖拽：默认拒绝；只有 guard.policy.json 的 cross_app_drag_targets
+    显式放行的 drag 终点才允许跨应用，且仍受受保护窗口护栏约束。"""
+
+    def _target_ctx(self, policy_data, *, target=None, foreground=None, mapping=None,
+                    windows=None):
+        fg = foreground if foreground is not None else make_window(hwnd=100, pid=1000)
+        if target is None:
+            target = make_window(hwnd=300, title="微信", process="wechat",
+                                 cls="WeChatMainWndForPC", pid=3000, foreground=False)
+        wins = windows if windows is not None else [fg, target]
+        backend = RecordingBackend()
+        ctx = self.ctx(inp=backend, foreground=fg, windows=wins)
+        ctx.win32_mod = PointMapWin32(
+            fg, wins, mapping=mapping or {(10, 10): 100, (900, 500): 300},
+        )
+        if policy_data is not None:
+            self.write_policy(policy_data)
+        return ctx, backend, fg, target
+
+    @staticmethod
+    def _drag():
+        return {"actions": [{"action": "drag", "from": {"x": 10, "y": 10},
+                             "to": {"x": 900, "y": 500}}], "settle_ms": 0}
+
+    def test_cross_app_drag_allowed_by_process_allowlist(self):
+        ctx, backend, _, _ = self._target_ctx({"cross_app_drag_targets": ["wechat"]})
+        payload = actions_mod.run(ctx, self._drag())
+        item = payload["results"][0]
+        self.assertTrue(item["ok"], item)
+        self.assertEqual([e["type"] for e in backend.events], ["drag"])
+
+    def test_cross_app_drag_allowlist_full_path_process_normalized(self):
+        ctx, backend, _, _ = self._target_ctx({"cross_app_drag_targets": [
+            "C:\\Program Files\\Tencent\\WeChat.EXE"]})
+        payload = actions_mod.run(ctx, self._drag())
+        item = payload["results"][0]
+        self.assertTrue(item["ok"], item)
+        self.assertEqual([e["type"] for e in backend.events], ["drag"])
+
+    def test_cross_app_drag_allowlist_class_and_title(self):
+        ctx, backend, _, _ = self._target_ctx({"cross_app_drag_targets": [
+            {"process": "wechat", "class": "WeChatMainWndForPC", "title": "微信"}]})
+        payload = actions_mod.run(ctx, self._drag())
+        item = payload["results"][0]
+        self.assertTrue(item["ok"], item)
+        self.assertEqual([e["type"] for e in backend.events], ["drag"])
+
+    def test_cross_app_drag_title_substring_match(self):
+        target = make_window(hwnd=300, title="微信 - 聊天窗口", process="wechat",
+                             cls="WeChatMainWndForPC", pid=3000, foreground=False)
+        ctx, backend, _, _ = self._target_ctx({"cross_app_drag_targets": [
+            {"process": "wechat", "title": "微信 - 聊天"}]}, target=target)
+        payload = actions_mod.run(ctx, self._drag())
+        item = payload["results"][0]
+        self.assertTrue(item["ok"], item)
+        self.assertEqual([e["type"] for e in backend.events], ["drag"])
+
+    def test_cross_app_drag_allowlist_class_mismatch_refused(self):
+        ctx, backend, _, _ = self._target_ctx({"cross_app_drag_targets": [
+            {"process": "wechat", "class": "OtherClass"}]})
+        payload = actions_mod.run(ctx, self._drag())
+        item = payload["results"][0]
+        self.assertEqual(item["error"]["code"], "foreground_required")
+        self.assertIn("白名单", item["error"]["message"])
+        self.assertEqual(backend.events, [])
+
+    def test_cross_app_drag_empty_allowlist_still_refused(self):
+        ctx, backend, _, _ = self._target_ctx({"cross_app_drag_targets": []})
+        payload = actions_mod.run(ctx, self._drag())
+        item = payload["results"][0]
+        self.assertEqual(item["error"]["code"], "foreground_required")
+        self.assertIn("白名单", item["error"]["message"])
+        self.assertEqual(backend.events, [])
+        self.assertEqual(guard_mod.Policy.default().effective_cross_app_drag_targets(), [])
+
+    def test_allowlist_does_not_allow_background_click(self):
+        ctx, backend, _, _ = self._target_ctx({"cross_app_drag_targets": ["wechat"]})
+        payload = actions_mod.run(ctx, {
+            "actions": [{"action": "click", "x": 900, "y": 500}], "settle_ms": 0})
+        item = payload["results"][0]
+        self.assertEqual(item["error"]["code"], "foreground_required")
+        self.assertEqual(backend.events, [])
+
+    def test_allowlist_does_not_allow_drag_start_on_background_app(self):
+        fg = make_window(hwnd=100, pid=1000)
+        target = make_window(hwnd=300, title="微信", process="wechat",
+                             cls="WeChatMainWndForPC", pid=3000, foreground=False)
+        ctx, backend, _, _ = self._target_ctx(
+            {"cross_app_drag_targets": ["wechat"]}, target=target, foreground=fg,
+            mapping={(10, 10): 300, (900, 500): 100})
+        payload = actions_mod.run(ctx, self._drag())
+        item = payload["results"][0]
+        self.assertEqual(item["error"]["code"], "foreground_required")
+        self.assertIn("起点", item["error"]["message"])
+        self.assertEqual(backend.events, [])
+
+    def test_cross_app_drag_allowlist_blocked_process_fail_closed(self):
+        self.write_policy({"cross_app_drag_targets": ["cmd"]})
+        pol = guard_mod.Policy.load(self.tmp)
+        self.assertTrue(pol.broken)
+        self.assertIn("受保护进程", pol.problem)
+        self.assertFalse(pol.cross_app_drag_allowed({"process": "cmd"}))
+        ctx, backend, _, _ = self._target_ctx(None)
+        payload = actions_mod.run(ctx, self._drag())
+        item = payload["results"][0]
+        self.assertEqual(item["error"]["code"], "guard_blocked")
+        self.assertIn("fail-closed", item["error"]["message"])
+        self.assertEqual(backend.events, [])
+
+    def test_cross_app_drag_allowlist_blocked_class_fail_closed(self):
+        self.write_policy({"cross_app_drag_targets": [
+            {"process": "evil", "class": "ConsoleWindowClass"}]})
+        pol = guard_mod.Policy.load(self.tmp)
+        self.assertTrue(pol.broken)
+        self.assertIn("受保护窗口类", pol.problem)
+        self.assertFalse(pol.cross_app_drag_allowed(
+            {"process": "evil", "class": "ConsoleWindowClass"}))
+
+    def test_cross_app_drag_malformed_allowlist_fail_closed(self):
+        bad_values = [
+            "wechat",
+            [123],
+            [{}],
+            [{"process": ""}],
+            [{"process": "*"}],
+            [{"process": "wechat", "clss": "X"}],
+            [{"process": "wechat", "class": 5}],
+            [{"process": "wechat", "title": ""}],
+            [{"title": "只有标题"}],
+        ]
+        for value in bad_values:
+            self.write_policy({"cross_app_drag_targets": value})
+            pol = guard_mod.Policy.load(self.tmp)
+            self.assertTrue(pol.broken, value)
+            self.assertIn("fail-closed", pol.problem or "", value)
+            self.assertFalse(pol.cross_app_drag_allowed({"process": "wechat"}), value)
+            self.assertEqual(pol.check_key("alt+f4")["code"], "guard_blocked", value)
+
+    def test_cross_app_drag_broken_policy_fail_closed(self):
+        self.write_policy("{broken json")
+        ctx, backend, _, _ = self._target_ctx(None)
+        payload = actions_mod.run(ctx, self._drag())
+        item = payload["results"][0]
+        self.assertEqual(item["error"]["code"], "guard_blocked")
+        self.assertIn("fail-closed", item["error"]["message"])
+        self.assertEqual(backend.events, [])
+
+    def test_cross_app_drag_pre_drop_target_swapped_aborts(self):
+        fg = make_window(hwnd=100, pid=1000)
+        allowed = make_window(hwnd=300, title="微信", process="wechat",
+                              cls="WeChatMainWndForPC", pid=3000, foreground=False)
+        other = make_window(hwnd=400, title="记事本", process="notepad",
+                            cls="Notepad", pid=4000, foreground=False)
+        backend = RecordingBackend()
+        ctx = self.ctx(inp=backend, foreground=fg, windows=[fg, allowed, other])
+        ctx.win32_mod = _SwitchDropWin32(
+            fg, [fg, allowed, other],
+            mapping={(10, 10): 100, (900, 500): 300}, default=300,
+            switch_point=(900, 500), override_hwnd=400)
+        self.write_policy({"cross_app_drag_targets": ["wechat"]})
+        payload = actions_mod.run(ctx, self._drag())
+        item = payload["results"][0]
+        self.assertFalse(item["ok"])
+        self.assertTrue(item["refused"])
+        self.assertEqual(item["error"]["code"], "foreground_required")
+        self.assertIn("松手前复核", item["error"]["message"])
+        self.assertIn("已取消拖放", item["error"]["message"])
+        self.assertEqual([e["type"] for e in backend.events], ["drag_aborted"])
+        self.assertEqual(backend.cursor(), {"x": 10, "y": 10})
+
+    def test_cross_app_drag_pre_drop_target_becomes_protected_aborts(self):
+        fg = make_window(hwnd=100, pid=1000)
+        allowed = make_window(hwnd=300, title="微信", process="wechat",
+                              cls="WeChatMainWndForPC", pid=3000, foreground=False)
+        cmd = make_window(hwnd=500, title="命令提示符", process="cmd",
+                          cls="ConsoleWindowClass", pid=5000, foreground=False)
+        backend = RecordingBackend()
+        ctx = self.ctx(inp=backend, foreground=fg, windows=[fg, allowed, cmd])
+        ctx.win32_mod = _SwitchDropWin32(
+            fg, [fg, allowed, cmd],
+            mapping={(10, 10): 100, (900, 500): 300}, default=300,
+            switch_point=(900, 500), override_hwnd=500)
+        self.write_policy({"cross_app_drag_targets": ["wechat"]})
+        payload = actions_mod.run(ctx, self._drag())
+        item = payload["results"][0]
+        self.assertEqual(item["error"]["code"], "guard_blocked")
+        self.assertIn("松手前复核", item["error"]["message"])
+        self.assertEqual([e["type"] for e in backend.events], ["drag_aborted"])
+        self.assertEqual(backend.cursor(), {"x": 10, "y": 10})
+
+    def test_status_reports_cross_app_drag_targets(self):
+        self.write_policy({"cross_app_drag_targets": [
+            "notepad", {"process": "wechat", "class": "WeChatMainWndForPC"}]})
+        payload = probe_mod.run(self.ctx(), {"kind": "status"})
+        targets = payload["guard"]["cross_app_drag_targets"]
+        self.assertIn({"process": "notepad"}, targets)
+        self.assertIn({"process": "wechat", "class": "wechatmainwndforpc"}, targets)
+
+
+class _BlockedReturnBackend(_TrackedRealBackend):
+    """松手前取消时把光标移回起点会失败的后端（验证 Esc 兜底取消）。"""
+
+    def __init__(self):
+        super().__init__()
+        self.start_moves = 0
+
+    def _move_abs(self, x, y):
+        if int(x) == 100 and int(y) == 200:
+            self.start_moves += 1
+            if self.start_moves >= 2:
+                return 0
+        return super()._move_abs(x, y)
+
+
+class TestPreDropBackend(BaseCase):
+    """真实 InputBackend.drag(pre_drop=...) 的取消路径。"""
+
+    def test_pre_drop_abort_moves_back_before_leftup(self):
+        with _patch_user32():
+            backend = _TrackedRealBackend()
+            calls = []
+
+            def pre_drop(x, y):
+                calls.append((x, y))
+                return {"code": "foreground_required",
+                        "message": "落点已变", "detail": {"phase": "pre_drop"}}
+
+            result = backend.drag(100, 200, 300, 400, duration_ms=0, pre_drop=pre_drop)
+        self.assertEqual(calls, [(300, 400)])
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["code"], "foreground_required")
+        self.assertEqual(result["cursor"], {"x": 100, "y": 200})
+        self.assertEqual(backend.pos, (100, 200))
+        self.assertEqual(len(backend.mouse), 2, backend.mouse)  # LEFTDOWN + LEFTUP
+
+    def test_pre_drop_ok_completes_drag(self):
+        with _patch_user32():
+            backend = _TrackedRealBackend()
+            result = backend.drag(100, 200, 300, 400, duration_ms=0,
+                                  pre_drop=lambda x, y: None)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["cursor"], {"x": 300, "y": 400})
+        self.assertEqual(backend.pos, (300, 400))
+
+    def test_pre_drop_abort_move_back_failure_sends_escape(self):
+        with _patch_user32():
+            backend = _BlockedReturnBackend()
+            result = backend.drag(100, 200, 300, 400, duration_ms=0,
+                                  pre_drop=lambda x, y: {"code": "guard_blocked",
+                                                         "message": "落点被拦"})
+        self.assertFalse(result["ok"])
+        self.assertIn((0x1B, False), backend.keys)
+        self.assertIn((0x1B, True), backend.keys)
+        self.assertEqual(len(backend.mouse), 2, backend.mouse)

@@ -1,0 +1,357 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "lens-flow tool result payload (lens_flow_<name> return value to the model)",
+  "description": "放权2.0 流程工具通用框架 · §4.5 三种形状（oneOf，与定稿 2026-12-25 第三轮修订 R-18/R-19/R-22/R-28 同步）：(a) ok:true 成功（success）；(b) ok:false 运行时失败（failure，含 steps/failed_step/error；failed_step.code == error.code；failed_step.action_code 仅 action_failed 时出现；error.detail? 可选对象；回帧 post = 本 run 最后一个带图 act 响应（单动作失败无图）→ 否则最近成功 act 的 post → 0 个带图 act 为 null；incomplete?/unknown?/paused?/took_over?/partial? 可选 boolean）；(c) 执行前拒绝最小形状（rejection）{ok:false, flow, error:{code,message,hint,detail?}}，含 bad_args/duplicate_call/busy/flow_disabled/flow_hash_changed/not_approved/cancelled（仅入口已 aborted）/not_found/target_invalid 等，无 steps/failed_step/post（additionalProperties:false）。",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/success"
+    },
+    {
+      "$ref": "#/$defs/failure"
+    },
+    {
+      "$ref": "#/$defs/rejection"
+    }
+  ],
+  "$defs": {
+    "flowName": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,23}$"
+    },
+    "risk": {
+      "enum": [
+        "read",
+        "local_write",
+        "external_effect"
+      ]
+    },
+    "expectResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ok",
+        "ms"
+      ],
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "ms": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "stepResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "i",
+        "action",
+        "status",
+        "ms"
+      ],
+      "properties": {
+        "i": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "action": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "skipped",
+            "failed",
+            "not_run"
+          ]
+        },
+        "ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "expect": {
+          "$ref": "#/$defs/expectResult"
+        },
+        "tolerated": {
+          "type": "boolean"
+        },
+        "why": {
+          "enum": [
+            "when_false"
+          ],
+          "description": "仅 skipped 步：why=\"when_false\"（定稿 §4.2）"
+        }
+      }
+    },
+    "post": {
+      "description": "回帧（§4.3/§4.5）：本 run 最后一个带图 act 响应（单动作失败无图——引擎只在 executed 非空、至少一条成功且未接管时才抓 post，actions.py:3335/3339）→ 否则取最近成功 act 的 post → 0 个带图 act 为 null。",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "type": "string"
+        },
+        "shot": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "texts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "failedStep": {
+      "description": "运行时失败步：code == error.code（流程级码）；action_code 仅在 code == \"action_failed\" 时出现（引擎动作码 not_found（含 ambiguous：引擎无独立 ambiguous 码，实为 not_found 且 error.detail.ambiguous===true）/foreground_required/input_blocked/guard_blocked/bad_args/unsupported/ocr_unavailable 等）；纯等待步 action 可为 null。",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "i",
+        "action",
+        "code",
+        "message"
+      ],
+      "properties": {
+        "i": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "action": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action_code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "errorObj": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message",
+        "hint"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string"
+        },
+        "hint": {
+          "type": "string"
+        },
+        "detail": {
+          "description": "可选对象；interrupted / 运行中 cancelled 归一为 user_paused 时在此保留 reason（bridge_interrupted / cancelled）；入口已 aborted 的 cancelled 属执行前拒绝（不归一）；引擎错误透传前剥离 detail.chunk（R14）。",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "description": "user_paused 的归一原因：bridge_interrupted（桥中断/interrupted）或 cancelled（运行中取消）",
+              "type": "string",
+              "enum": [
+                "bridge_interrupted",
+                "cancelled"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "success": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ok",
+        "flow",
+        "version",
+        "risk",
+        "elapsed_ms",
+        "executed_actions",
+        "partial",
+        "steps",
+        "failed_step",
+        "warnings",
+        "post",
+        "footer"
+      ],
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "flow": {
+          "$ref": "#/$defs/flowName"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999
+        },
+        "risk": {
+          "$ref": "#/$defs/risk"
+        },
+        "elapsed_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "executed_actions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "partial": {
+          "type": "boolean"
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/stepResult"
+          }
+        },
+        "failed_step": {
+          "type": "null"
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "post": {
+          "$ref": "#/$defs/post"
+        },
+        "footer": {
+          "type": "string"
+        }
+      }
+    },
+    "failure": {
+      "description": "运行时失败（已进入执行器）：additionalProperties:false；failed_step.code == error.code；action_code 仅 action_failed 时出现；error.detail? 可选对象（user_paused 时 reason ∈ bridge_interrupted|cancelled）；post 按回帧口径（最后带图 act 响应（单动作失败无图）→ 否则最近成功 act 的 post → null）；incomplete?/unknown?/paused?/took_over?/partial? 可选 boolean。",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ok",
+        "flow",
+        "version",
+        "risk",
+        "elapsed_ms",
+        "executed_actions",
+        "steps",
+        "failed_step",
+        "error",
+        "warnings",
+        "post"
+      ],
+      "properties": {
+        "ok": {
+          "const": false
+        },
+        "flow": {
+          "$ref": "#/$defs/flowName"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999
+        },
+        "risk": {
+          "$ref": "#/$defs/risk"
+        },
+        "elapsed_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "executed_actions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "partial": {
+          "type": "boolean"
+        },
+        "incomplete": {
+          "type": "boolean"
+        },
+        "unknown": {
+          "type": "boolean"
+        },
+        "paused": {
+          "type": "boolean"
+        },
+        "took_over": {
+          "type": "boolean"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/stepResult"
+          }
+        },
+        "failed_step": {
+          "$ref": "#/$defs/failedStep"
+        },
+        "error": {
+          "$ref": "#/$defs/errorObj"
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "post": {
+          "$ref": "#/$defs/post"
+        },
+        "footer": {
+          "type": "string"
+        }
+      }
+    },
+    "rejection": {
+      "description": "执行前拒绝最小形状（bad_args/duplicate_call/busy/flow_disabled/flow_hash_changed/not_approved/cancelled（仅入口已 aborted）/host_approval_unavailable/not_found/target_invalid 等，零动作、未进入执行器）：{ok:false, flow, error:{code,message,hint,detail?}}；error.code 不枚举（任意非空字符串，管理工具码 not_found/target_invalid 等亦在此形状）；无 steps/failed_step/post，additionalProperties:false 一律拒。",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ok",
+        "flow",
+        "error"
+      ],
+      "properties": {
+        "ok": {
+          "const": false
+        },
+        "flow": {
+          "$ref": "#/$defs/flowName"
+        },
+        "error": {
+          "$ref": "#/$defs/errorObj"
+        }
+      }
+    }
+  }
+}

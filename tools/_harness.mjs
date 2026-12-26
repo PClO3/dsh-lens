@@ -6,7 +6,10 @@
  * 少量统计函数。**不碰产品逻辑、不向桌面注入键鼠**。
  *
  * 环境约定（与 docs/INSTALL.md 一致）：
- *   - Python：$CU_LENS_PYTHON → PATH 里的 python；
+ *   - Python：$CU_LENS_PYTHON → 运行中的 DSH 桌面端自带 Python（Medium IL，优先）
+ *     → 插件同一套 resolvePython（~/.dsh/dsh-runtimes 最新 python → PATH）；
+ *     注意 ~/.dsh/dsh-runtimes 下那份带 Low IL 标签：写不了本工作区临时目录（WinError 5），
+ *     真实键鼠也会被拦，所以验证工具优先用桌面端自带那份；
  *   - 引擎一律用 CU_LENS_FAKE_INPUT=1 启动，act 只走记录型假后端。
  */
 
@@ -15,6 +18,9 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { resolvePython as resolvePluginPython } from '../lib/config.js';
+import { findDshAppPythons, probePython } from './_python.mjs';
+
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const ENGINE_ENTRY = path.join(REPO_ROOT, 'engine', 'server.py');
 export const FIXTURE_ENTRY = path.join(REPO_ROOT, 'fixtures', 'fixture_app.py');
@@ -22,9 +28,15 @@ export const FIXTURE_TITLE = 'CU-LENS TESTBED';
 export const TMP_ROOT = path.join(REPO_ROOT, 'test-engine', '.tmp');
 
 export function resolvePython() {
+  // 显式设了 CU_LENS_PYTHON 但文件不存在时由 resolvePluginPython 抛错，不静默换解释器。
   const fromEnv = process.env.CU_LENS_PYTHON;
   if (fromEnv && fromEnv.trim()) return fromEnv.trim();
-  return 'python';
+  // 候选逐个探测（能 import PIL + numpy 才用）：profile/进程路径里可能混着别的 Python 或不完整路径。
+  for (const p of findDshAppPythons()) {
+    if (probePython(p)) return p;
+  }
+  // 与插件运行时一致：DSH 运行时（<.dsh>/dsh-runtimes 最新 python.exe）→ PATH 里的 python。
+  return resolvePluginPython({});
 }
 
 export const PYTHON = resolvePython();

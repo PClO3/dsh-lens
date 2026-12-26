@@ -1,0 +1,8 @@
+# 打包排除（npm pack / 目录交付都适用）
+__pycache__/
+*.pyc
+*.pyo
+test-engine/.tmp/
+fixtures/.state.json
+.DS_Store
+Thumbs.db

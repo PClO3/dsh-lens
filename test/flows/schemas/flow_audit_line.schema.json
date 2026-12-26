@@ -1,0 +1,252 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "lens-flow audit line (<home>/flows/<wsKey>.audit.jsonl, one JSON object per line)",
+  "description": "放权2.0 流程工具通用框架 · 插件 flow 审计单行（append-only JSONL，>1 MB 轮转，写失败不阻断）。严禁出现参数值原文、键入文字、截图/OCR 文本、窗口标题原文；additionalProperties:false 仅允许下列键。两类行（oneOf，与定稿 §5.5 / 第三轮修订 R-31 同步）：① host_ask / host_approval_denied：两事件统一 7 键简式 {ts, run_id?, flow, event, risk, confirm_mode, action}（event ∈ host_ask|host_approval_denied；risk ∈ read|local_write|external_effect；confirm_mode ∈ every|first_n|auto|null（非外发为 null）；action ∈ install|rollback|retire|run；不含 reason 全文；不记 steps_*/outcome/params/session_id 等任何其它键）；② confirm/run/install/rollback/retire/auto_disable：§5.5 模板字段，除 ts/flow/event 外按事件可省略或 null。params 为参数名→{len,sha8} 的摘要 map（绝不存值）；§6.6 口径：非外发流程 confirm_mode 记 null 或省略。",
+  "type": "object",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/hostAskLine"
+    },
+    {
+      "$ref": "#/$defs/flowEventLine"
+    }
+  ],
+  "$defs": {
+    "hex16": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{16}$"
+    },
+    "epochMs": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "flowName": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,23}$"
+    },
+    "paramDigest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "len",
+        "sha8"
+      ],
+      "properties": {
+        "len": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sha8": {
+          "$ref": "#/$defs/hex16"
+        }
+      }
+    },
+    "hostAskLine": {
+      "description": "host_ask / host_approval_denied：统一 7 键简式 {ts, run_id?, flow, event, risk, confirm_mode, action}（run_id 可新生成/省略；risk ∈ read|local_write|external_effect；confirm_mode ∈ every|first_n|auto 或 null（非外发）；action ∈ install|rollback|retire|run）；不含 reason 全文；不记 steps_*/outcome/params/session_id 等其它键。",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ts",
+        "flow",
+        "event",
+        "risk",
+        "confirm_mode",
+        "action"
+      ],
+      "properties": {
+        "ts": {
+          "$ref": "#/$defs/epochMs"
+        },
+        "run_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "flow": {
+          "$ref": "#/$defs/flowName"
+        },
+        "event": {
+          "enum": [
+            "host_ask",
+            "host_approval_denied"
+          ]
+        },
+        "risk": {
+          "type": "string",
+          "enum": [
+            "read",
+            "local_write",
+            "external_effect"
+          ]
+        },
+        "confirm_mode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "every",
+            "first_n",
+            "auto",
+            null
+          ]
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "install",
+            "rollback",
+            "retire",
+            "run"
+          ]
+        }
+      }
+    },
+    "flowEventLine": {
+      "description": "run/install/rollback/retire/auto_disable/confirm：§5.5 模板字段；除 ts/flow/event 外均按事件可省略或 null。",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ts",
+        "flow",
+        "event"
+      ],
+      "properties": {
+        "ts": {
+          "$ref": "#/$defs/epochMs"
+        },
+        "run_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "flow": {
+          "$ref": "#/$defs/flowName"
+        },
+        "version": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 999
+        },
+        "sha8": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{16}$"
+        },
+        "event": {
+          "enum": [
+            "confirm",
+            "run",
+            "install",
+            "rollback",
+            "retire",
+            "auto_disable"
+          ]
+        },
+        "risk": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "read",
+            "local_write",
+            "external_effect",
+            null
+          ]
+        },
+        "confirm_mode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "every",
+            "first_n",
+            "auto",
+            null
+          ]
+        },
+        "steps_total": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "steps_done": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "failed_step_i": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "outcome": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "error_code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "paused": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "took_over": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "elapsed_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "params": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "$ref": "#/$defs/paramDigest"
+          }
+        }
+      }
+    }
+  }
+}

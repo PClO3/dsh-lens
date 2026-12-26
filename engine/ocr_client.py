@@ -22,6 +22,7 @@ import os
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import deque
@@ -427,4 +428,183 @@ class OcrClient:
         )
 
 
-__all__ = ["OcrClient", "OcrError"]
+# 默认不在 Python 侧预缩（0 = 不缩）：2880 原图 BMP 实测 OCR 仅 ~280ms，
+# Python LANCZOS 预缩到 2048 只省 ~50ms 识别却多花 ~54ms 缩放，且字符召回掉到 94.15%。
+# ocr_serve.ps1 已内置 WinRT max_dimension 原生解码缩放与坐标还原，超上限交给它处理即可。
+OCR_MAX_INPUT_WIDTH = 0
+
+
+def _call_client_recognize(client, path: str, lang):
+    try:
+        return client.recognize(path, lang=lang)
+    except TypeError:
+        return client.recognize(path)
+
+
+def _scale_lines_back(lines, sx: float, sy: float) -> list:
+    out = []
+    for ln in lines or []:
+        if not isinstance(ln, dict):
+            out.append(ln)
+            continue
+        item = dict(ln)
+        for key in ("x", "y"):
+            try:
+                item[key] = round(float(item.get(key) or 0.0) * (sx if key == "x" else sy), 1)
+            except (TypeError, ValueError):
+                pass
+        for key in ("w", "h"):
+            try:
+                item[key] = round(float(item.get(key) or 0.0) * (sx if key == "w" else sy), 1)
+            except (TypeError, ValueError):
+                pass
+        words = item.get("words")
+        if isinstance(words, list):
+            new_words = []
+            for wd in words:
+                if not isinstance(wd, dict):
+                    new_words.append(wd)
+                    continue
+                w = dict(wd)
+                for key in ("x", "y", "w", "h"):
+                    try:
+                        factor = sx if key in ("x", "w") else sy
+                        w[key] = round(float(w.get(key) or 0.0) * factor, 1)
+                    except (TypeError, ValueError):
+                        pass
+                new_words.append(w)
+            item["words"] = new_words
+        out.append(item)
+    return out
+
+
+def recognize_image(client, image, lang=None, max_width: int | None = OCR_MAX_INPUT_WIDTH,
+                    tmp_dir=None, prefix: str = "cu-lens-ocr-") -> dict:
+    """把图像交给常驻 OCR 客户端识别，返回结果 dict（坐标在原图像素空间）。
+
+    - 默认原尺寸直送（``max_width`` 默认 0/None 不缩放，保住 100% 原图像素召回）；
+      只有显式传 ``max_width > 0`` 时才用 LANCZOS 预缩并等比还原坐标；
+      引擎硬上限 ``max_dimension`` 由 ocr_serve.ps1 用原生解码缩放处理；
+    - 默认写 BMP（编码快、解码快），后端返回 ``ok: False`` 时自动用 PNG 重试一次；
+    - ``recognize`` 抛异常时原样向上抛（由调用方决定降级文案），不重复重试异常；
+    - 兼容测试里返回 ``list`` 或忽略 ``lang`` 关键字的假 OCR 客户端；
+    - 所有临时文件在返回/抛错前删除。
+    """
+    is_pil = hasattr(image, "resize") and hasattr(image, "mode") and hasattr(image, "size")
+    if image is None or (not is_pil and not callable(getattr(image, "save", None))):
+        raise ValueError("recognize_image 需要可保存的图像")
+    if is_pil:
+        orig_w, orig_h = int(image.size[0]), int(image.size[1])
+    else:
+        orig_w = int(getattr(image, "width", 0) or 0)
+        orig_h = int(getattr(image, "height", 0) or 0)
+    if orig_w <= 0 or orig_h <= 0:
+        orig_w, orig_h = 1, 1
+
+    ocr_img = image
+    try:
+        limit_w = int(max_width or 0)
+    except (TypeError, ValueError):
+        limit_w = 0
+    if is_pil and limit_w > 0 and orig_w > limit_w:
+        new_h = max(1, int(round(orig_h * float(limit_w) / float(orig_w))))
+        from PIL import Image as _PILImage
+        resample = getattr(_PILImage, "Resampling", _PILImage).LANCZOS
+        ocr_img = image.resize((int(limit_w), new_h), resample)
+    if is_pil and ocr_img.mode not in ("RGB", "L"):
+        ocr_img = ocr_img.convert("RGB")
+
+    ocr_w, ocr_h = (int(ocr_img.size[0]), int(ocr_img.size[1])) if is_pil else (orig_w, orig_h)
+    sx = float(orig_w) / float(ocr_w) if ocr_w else 1.0
+    sy = float(orig_h) / float(ocr_h) if ocr_h else 1.0
+
+    temp_paths: list[Path] = []
+    base_dir = str(tmp_dir) if tmp_dir else None
+    if base_dir:
+        try:
+            os.makedirs(base_dir, exist_ok=True)
+        except OSError:
+            base_dir = None
+
+    def _write(fmt: str) -> str:
+        nonlocal base_dir
+        suffix = ".bmp" if (fmt == "BMP" and is_pil) else ".png"
+        for attempt_dir in ([base_dir, None] if base_dir else [None]):
+            fd = None
+            try:
+                fd, name = tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=attempt_dir)
+                os.close(fd)
+                fd = None
+                p = Path(name)
+                if is_pil:
+                    if fmt == "BMP":
+                        ocr_img.save(str(p), format="BMP")
+                    else:
+                        ocr_img.save(str(p), format="PNG", compress_level=1)
+                else:
+                    # 非 PIL 测试替身：save(path, fmt) 协议，统一用 PNG 文件名。
+                    try:
+                        ocr_img.save(str(p), "PNG")
+                    except TypeError:
+                        ocr_img.save(str(p))
+                temp_paths.append(p)
+                return str(p)
+            except Exception:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                try:
+                    if 'p' in locals() and p.is_file():
+                        p.unlink()
+                except OSError:
+                    pass
+                base_dir = None
+                continue
+        raise RuntimeError("无法生成 OCR 临时输入图")
+
+    def _finish(res):
+        if isinstance(res, (list, tuple)):
+            res = {"ok": True, "lines": list(res),
+                   "engine_lang": getattr(client, "engine_lang", "") or "", "ms": 0}
+        if not isinstance(res, dict):
+            return res
+        if res.get("ok") is False:
+            return dict(res)
+        out = dict(res)
+        out.setdefault("ok", True)
+        lines = out.get("lines")
+        if not isinstance(lines, list):
+            lines = []
+        if abs(sx - 1.0) > 1e-6 or abs(sy - 1.0) > 1e-6:
+            lines = _scale_lines_back(lines, sx, sy)
+        out["lines"] = lines
+        return out
+
+    try:
+        try:
+            path = _write("BMP")
+            used_bmp = is_pil
+        except Exception:
+            path = _write("PNG")
+            used_bmp = False
+        res = _call_client_recognize(client, path, lang)
+        if (used_bmp and isinstance(res, dict) and res.get("ok") is False):
+            png_path = _write("PNG")
+            res = _call_client_recognize(client, png_path, lang)
+        return _finish(res)
+    finally:
+        for p in temp_paths:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+        if is_pil and ocr_img is not image:
+            try:
+                ocr_img.close()
+            except Exception:
+                pass
+
+
+__all__ = ["OcrClient", "OcrError", "OCR_MAX_INPUT_WIDTH", "recognize_image"]

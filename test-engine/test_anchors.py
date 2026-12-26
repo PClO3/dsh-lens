@@ -1,4 +1,4 @@
-"""dsh-cu-lens · 视觉锚点单测（engine/anchors.py）。
+"""dsh-lens · 视觉锚点单测（engine/anchors.py）。
 
 运行：
     python -m unittest discover -s test-engine -p "test_anchors.py"

@@ -1,4 +1,4 @@
-# 开源声明与许可（NOTICE）· dsh-cu-lens
+# 开源声明与许可（NOTICE）· dsh-lens
 
 > 本文件是 MITNC-1.0 许可证的 NOTICE 说明，不构成对许可证正文的修改或附加条件。
 > 许可证正文见 [LICENSE](LICENSE)。

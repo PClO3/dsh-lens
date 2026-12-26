@@ -951,9 +951,24 @@ class Round2ReviewTest(_Base):
         self.assertTrue(hit.get("cached"))
         self.assertTrue(cache.is_current_frame_verified())
         old_entry = cache._entry
-        # 屏幕变化 → watcher 后台装好新条目并确认与当前画面一致
-        self.state["frame"] = make_frame(1)
-        self.wait_until(lambda: not cache.stats()["latest"].get("matched"), timeout=2.0)
+        # 屏幕变化 → watcher 抓拍会先把 latest.matched 置 False，再后台分析新帧。
+        # 这个 False 窗口很短（分析 <1ms），5ms 轮询抢不到就会偶发失败；这里用 analyze 门闩
+        # 把后台分析停在门口，确定性地观察「已发现画面变化、但新条目尚未装好」的中间态。
+        gate = threading.Event()
+        entered = threading.Event()
+        self.state["gate"] = gate
+        self.state["gate_entered"] = entered
+        try:
+            self.state["frame"] = make_frame(1)
+            self.wait_until(lambda: not cache.stats()["latest"].get("matched"), timeout=2.0,
+                            msg="watcher 应发现画面变化并把 latest.matched 置 False")
+            self.assertTrue(entered.wait(2.0), "后台应已取到新帧并进入分析（被门闩挡住）")
+            self.assertFalse(cache.stats()["latest"].get("matched"),
+                             "新条目未装好前 latest.matched 必须保持 False")
+        finally:
+            self.state["gate"] = None
+            self.state["gate_entered"] = None
+            gate.set()
         self.wait_entry(cache)
         self.wait_until(lambda: cache.stats()["latest"].get("matched"), timeout=2.0)
         self.assertIsNot(cache._entry, old_entry, "后台应已换上新画面条目")

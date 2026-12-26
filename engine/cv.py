@@ -1,4 +1,4 @@
-"""dsh-cu-lens · 视觉控件候选检测（纯 numpy + Pillow，不依赖 OpenCV / scipy）。
+"""dsh-lens · 视觉控件候选检测（纯 numpy + Pillow，不依赖 OpenCV / scipy）。
 
 PROTOCOL §B cv.py 的契约：
     propose(image, max_controls=24) -> [{"x","y","w","h","border","fill"}, ...]

@@ -1,4 +1,4 @@
-"""dsh-cu-lens · 安全护栏（PROTOCOL §B guard.py）。
+"""dsh-lens · 安全护栏（PROTOCOL §B guard.py）。
 
 职责：
   * 危险窗口/进程拒绝：任务管理器、注册表、控制台/终端、UAC、系统设置、MMC 等；
@@ -6,6 +6,9 @@
     ``ctrl+alt+del``、``alt+f4``、``ctrl+esc``（策略只能追加，默认项不可移除）；
   * 前台校验辅助（actions 用 ``check_window`` + 自己的前台比较）；
   * 默认策略内置，``<home>/guard.policy.json`` 只能追加（并集），不能移除默认项；
+  * 跨应用拖放白名单 ``cross_app_drag_targets``（默认空 = 跨应用 drag 全拒绝）：
+    只能追加显式目标（进程，可再限定窗口类/标题）；仅用于 drag 终点；格式非法、
+    含未知字段、或条目命中受保护进程/窗口类 → 同样 **fail-closed**；
   * 策略文件存在但读取/解析/类型损坏 → **fail-closed**：拒绝所有动作并说明原因。
 
 ``check_window`` / ``check_key`` 返回 ``None``（放行）或
@@ -67,9 +70,17 @@ DEFAULT_POLICY = {
         # N-06：单组合即可打开开始菜单（再输入即启动任意程序）。
         "ctrl+esc",
     ],
+    # 跨应用拖放白名单：默认空 = 跨应用 drag 全部拒绝。
+    # 条目可以是进程名字符串（如 "notepad"），或
+    # {"process": "notepad", "class": "Notepad", "title": "..."}（class/title 可选）。
+    # 只用于 drag 终点落点：起点仍必须在当前前台窗口（或任务栏/桌面外壳）内；
+    # 命中白名单的窗口仍要过受保护窗口护栏（blocked_processes/classes/titles）。
+    "cross_app_drag_targets": [],
 }
 
 _POLICY_KEYS = ("blocked_processes", "blocked_titles", "blocked_classes", "blocked_key_combos")
+CROSS_APP_DRAG_KEY = "cross_app_drag_targets"
+_CROSS_APP_FIELDS = ("process", "class", "title")
 
 # 组合键规范化的别名（只做等价写法合并，不做安全性判断）。
 # 必须与 input.MODIFIER_ALIASES 保持一致（test_security 里有遍历一致性回归测试）；
@@ -145,6 +156,50 @@ def _normalize_title(title) -> str:
     return re.sub(r"\s+", " ", str(title)).strip().lower()
 
 
+def _normalize_cross_app_entry(item) -> dict:
+    """校验并规范化一条 cross_app_drag_targets 条目；非法抛 ValueError。
+
+    支持两种写法：
+      * 字符串：进程名（如 "notepad.exe" / "C:\\...\\notepad.exe"）；
+      * 对象：{"process": "...", "class": "...", "title": "..."}（class/title 可选，
+        **未知字段直接判非法**——避免写错字段名被静默当成更宽的条件）。
+    不提供任何通配符/正则；进程必须存在且不能是 "*"。
+    """
+    if isinstance(item, str):
+        entry = {"process": item}
+    elif isinstance(item, dict):
+        unknown = [k for k in item if k not in _CROSS_APP_FIELDS]
+        if unknown:
+            raise ValueError(f"含未知字段 {sorted(unknown)!r}（只允许 process/class/title）")
+        entry = item
+    else:
+        raise ValueError(f"必须是进程名符串或对象，收到 {type(item).__name__}")
+    proc_raw = entry.get("process")
+    if not isinstance(proc_raw, str) or not proc_raw.strip():
+        raise ValueError("缺少非空字符串字段 process")
+    proc = _normalize_process(proc_raw)
+    if not proc or "*" in proc:
+        raise ValueError(f"process {proc_raw!r} 不合法（不能为空或含通配符 *）")
+    out = {"process": proc}
+    for key, normalizer in (("class", _normalize_class), ("title", _normalize_title)):
+        if key in entry and entry[key] is not None:
+            raw = entry[key]
+            if not isinstance(raw, str) or not raw.strip():
+                raise ValueError(f"{key} 必须是非空字符串")
+            norm = normalizer(raw)
+            if not norm or (key == "class" and "*" in norm):
+                raise ValueError(f"{key} {raw!r} 不合法（不能为空或通配符）")
+            out[key] = norm
+    return out
+
+
+def _title_matches(title_n, entry_norm) -> bool:
+    """标题匹配口径与 check_window 的 blocked_titles 一致：短词精确，长词包含。"""
+    if not title_n or not entry_norm:
+        return False
+    return (title_n == entry_norm) if len(entry_norm) <= 4 else (entry_norm in title_n)
+
+
 def _walk_window(win):
     """从 dict / 对象 / 其它形态里提取 (title, process, class, hwnd)。"""
     title = proc = cls = hwnd = None
@@ -191,6 +246,14 @@ class Policy:
                                 if _normalize_class(x)}
         self.blocked_key_combos = [canonical_combo(x) for x in data.get("blocked_key_combos", [])]
         self.blocked_key_combos = [c for c in self.blocked_key_combos if c]
+        self.cross_app_drag_targets = []
+        raw_targets = data.get(CROSS_APP_DRAG_KEY, [])
+        if isinstance(raw_targets, list):
+            for item in raw_targets:
+                try:
+                    self.cross_app_drag_targets.append(_normalize_cross_app_entry(item))
+                except Exception:
+                    continue
         # 供 check_key 做“修饰键超集”判断
         self._blocked_key_parts = []
         for combo in self.blocked_key_combos:
@@ -247,6 +310,7 @@ class Policy:
                        f"已按 fail-closed 拒绝所有键鼠动作；请修复：{policy_path}")
             return cls(DEFAULT_POLICY, source="file", path=policy_path, problem=problem)
         merged = {k: list(DEFAULT_POLICY[k]) for k in _POLICY_KEYS}
+        merged[CROSS_APP_DRAG_KEY] = list(DEFAULT_POLICY.get(CROSS_APP_DRAG_KEY, []))
         notes = []
         for key in _POLICY_KEYS:
             if key not in data:
@@ -298,7 +362,43 @@ class Policy:
                 extra = [x for x in cleaned if _normalize_title(x) not in known]
             merged[key] = defaults + extra
             notes.append(f"{key} 与内置默认并集生效（{len(merged[key])} 条）")
-        unknown = [k for k in data if k not in _POLICY_KEYS and k != "version"]
+        if CROSS_APP_DRAG_KEY in data:
+            value = data[CROSS_APP_DRAG_KEY]
+            if not isinstance(value, list):
+                problem = (f"护栏策略字段 {CROSS_APP_DRAG_KEY} 必须是数组（进程名或 "
+                           f"{{process,class,title}} 对象），实际是 {type(value).__name__}。"
+                           f"已按 fail-closed 拒绝所有键鼠动作；请修复：{policy_path}")
+                return cls(DEFAULT_POLICY, source="file", path=policy_path, problem=problem)
+            cleaned_entries = []
+            for idx, item in enumerate(value):
+                try:
+                    cleaned_entries.append(_normalize_cross_app_entry(item))
+                except Exception as exc:
+                    problem = (f"护栏策略 {CROSS_APP_DRAG_KEY}[{idx}] 不合法：{exc}。"
+                               f"已按 fail-closed 拒绝所有键鼠动作；请修复：{policy_path}")
+                    return cls(DEFAULT_POLICY, source="file", path=policy_path, problem=problem)
+            merged[CROSS_APP_DRAG_KEY] = (list(DEFAULT_POLICY.get(CROSS_APP_DRAG_KEY, []))
+                                          + cleaned_entries)
+            notes.append(f"{CROSS_APP_DRAG_KEY} 跨应用拖放白名单已配置（{len(cleaned_entries)} 条；"
+                         f"仅放行 drag 终点，且仍受受保护窗口护栏约束）")
+        else:
+            notes.append(f"{CROSS_APP_DRAG_KEY} 未配置：跨应用拖放仍全部拒绝")
+        # 白名单不允许把受保护窗口列为跨应用落点：写错配置直接 fail-closed，
+        # 避免用户以为放行了、实际被护栏拦住或在两层之间产生歧义。
+        blocked_procs = {_normalize_process(x) for x in merged["blocked_processes"]}
+        blocked_classes = {_normalize_class(x) for x in merged["blocked_classes"]}
+        for entry in merged[CROSS_APP_DRAG_KEY]:
+            if entry["process"] in blocked_procs:
+                problem = (f"护栏策略 {CROSS_APP_DRAG_KEY} 含受保护进程 {entry['process']!r}，"
+                           f"不允许作为跨应用拖放目标。已按 fail-closed 拒绝所有键鼠动作；"
+                           f"请修复：{policy_path}")
+                return cls(DEFAULT_POLICY, source="file", path=policy_path, problem=problem)
+            if entry.get("class") and entry["class"] in blocked_classes:
+                problem = (f"护栏策略 {CROSS_APP_DRAG_KEY} 含受保护窗口类 {entry['class']!r}，"
+                           f"不允许作为跨应用拖放目标。已按 fail-closed 拒绝所有键鼠动作；"
+                           f"请修复：{policy_path}")
+                return cls(DEFAULT_POLICY, source="file", path=policy_path, problem=problem)
+        unknown = [k for k in data if k not in _POLICY_KEYS and k != CROSS_APP_DRAG_KEY and k != "version"]
         if unknown:
             notes.append(f"忽略未知策略字段：{', '.join(sorted(unknown))}")
         return cls(merged, source="file", path=policy_path, notes=notes)
@@ -404,6 +504,35 @@ class Policy:
         """当前生效的窗口类黑名单（含内置默认，排序后返回）。"""
         return sorted(self.blocked_classes)
 
+    def cross_app_drag_allowed(self, win_info) -> bool:
+        """窗口是否命中 ``cross_app_drag_targets`` 白名单（只用于 drag 终点）。
+
+        策略损坏或白名单为空 → False（fail-closed）；拿不到进程名 → False。
+        匹配规则：进程名必须命中；条目带 class 时窗口类必须相等；条目带 title 时
+        标题按 guard 既有口径匹配（短词精确、长词包含）。
+        """
+        if self.broken or not self.cross_app_drag_targets:
+            return False
+        title, proc, cls, hwnd = _walk_window(win_info)
+        proc_n = _normalize_process(proc)
+        if not proc_n:
+            return False
+        cls_n = _normalize_class(cls)
+        title_n = _normalize_title(title)
+        for entry in self.cross_app_drag_targets:
+            if entry["process"] != proc_n:
+                continue
+            if entry.get("class") and entry["class"] != cls_n:
+                continue
+            if entry.get("title") and not _title_matches(title_n, entry["title"]):
+                continue
+            return True
+        return False
+
+    def effective_cross_app_drag_targets(self) -> list:
+        """当前生效的跨应用拖放白名单（规范化条目副本）。"""
+        return [dict(entry) for entry in self.cross_app_drag_targets]
+
     def check_point_info(self, x, y, screen_info=None) -> dict | None:
         """粗校验点击点是否在屏幕/多显示器范围内。None=放行。"""
         if self.broken:
@@ -462,6 +591,7 @@ class Policy:
             "blocked_titles": [t for t, _ in self.blocked_titles],
             "blocked_classes": sorted(self.blocked_classes),
             "blocked_key_combos": list(self.blocked_key_combos),
+            "cross_app_drag_targets": self.effective_cross_app_drag_targets(),
         }
 
 
@@ -477,5 +607,5 @@ def check_key_default(combo) -> dict | None:
 
 __all__ = [
     "DEFAULT_POLICY", "Policy", "load_policy", "canonical_combo", "check_key_default",
-    "POLICY_FILENAME",
+    "POLICY_FILENAME", "CROSS_APP_DRAG_KEY",
 ]

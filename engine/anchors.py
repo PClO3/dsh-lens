@@ -1,4 +1,4 @@
-"""dsh-cu-lens · 视觉锚点（patch anchoring，PROTOCOL 增补能力）。
+"""dsh-lens · 视觉锚点（patch anchoring，PROTOCOL 增补能力）。
 
 设计要点
 --------

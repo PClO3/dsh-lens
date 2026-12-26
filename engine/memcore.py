@@ -1,4 +1,4 @@
-"""dsh-cu-lens · 记忆 v2 核心（Lens Memory v2）。
+"""dsh-lens · 记忆 v2 核心（Lens Memory v2）。
 
 规格见 ``docs/MEMORY.md``。本模块只依赖标准库。
 

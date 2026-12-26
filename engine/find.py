@@ -1,4 +1,4 @@
-"""dsh-cu-lens · OCR 文本归一化与「按名字找文字」。
+"""dsh-lens · OCR 文本归一化与「按名字找文字」。
 
 PROTOCOL §B find.py 的契约：
     normalize(s)                                  -> str
