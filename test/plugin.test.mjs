@@ -1108,6 +1108,45 @@ await test('sanitizeJson：-0 / NaN / Infinity 不会漏给 DSH', async () => {
   assert.equal(JSON.stringify(out).includes('-0'), false, '序列化后不能出现 -0');
 });
 
+await test('sanitizeJson：0.4.0 lossless JSON —— undefined 键丢弃 / 数组 undefined→null / Date→ISO / 函数→null', async () => {
+  const input = { a: 1, b: undefined, c: [undefined, 2, () => {}], d: new Date('2026-01-02T03:04:05.000Z'), e: () => {}, f: { g: undefined, h: 0 }, big: 10n };
+  const out = sanitizeJson(input);
+  assert.equal('b' in out, false, 'undefined 属性必须被丢掉（snapshotJsonValue 会拒绝 undefined 属性）');
+  assert.deepEqual(out.c, [null, 2, null]);
+  assert.equal(out.d, '2026-01-02T03:04:05.000Z');
+  assert.equal(out.e, null);
+  assert.deepEqual(out.f, { h: 0 });
+  assert.equal(out.big, '10');
+  assert.equal(JSON.stringify(out).includes('undefined'), false);
+});
+
+await test('sanitizeJson：0.4.0 边界 —— 稀疏数组补洞 / 自有 __proto__ 键不改原型 / 环引用不抛 RangeError', async () => {
+  // 稀疏数组：补成稠密数组，空洞→null；真实 snapshotJsonValue 要求数组 Reflect.ownKeys === length + 1
+  const sparse = [1, , 3, , ]; // eslint-disable-line no-sparse-arrays
+  const dense = sanitizeJson(sparse);
+  assert.equal(Array.isArray(dense), true);
+  assert.equal(dense.length, 4);
+  assert.deepEqual(dense, [1, null, 3, null]);
+  assert.equal(Object.keys(dense).length, dense.length, '稀疏数组必须补成稠密数组');
+  // 自有 "__proto__" 键：写成普通数据属性，不改写结果对象原型
+  const withProto = JSON.parse('{"__proto__":{"polluted":true},"ok":1}');
+  const clean = sanitizeJson(withProto);
+  assert.equal(Object.getPrototypeOf(clean), Object.prototype, '结果原型仍是 Object.prototype');
+  assert.equal(Object.prototype.hasOwnProperty.call(clean, '__proto__'), true, '__proto__ 应作为自有数据属性保留');
+  assert.deepEqual(Object.getOwnPropertyDescriptor(clean, '__proto__').value, { polluted: true });
+  assert.equal({}.polluted, undefined, '不得污染 Object.prototype');
+  assert.equal(clean.ok, 1);
+  // 环引用：按 null 截断，不抛 RangeError
+  const cyclic = { a: 1 };
+  cyclic.self = cyclic;
+  const cut = sanitizeJson(cyclic);
+  assert.equal(cut.a, 1);
+  assert.equal(cut.self, null);
+  const arrCycle = [1];
+  arrCycle.push(arrCycle);
+  assert.deepEqual(sanitizeJson(arrCycle), [1, null]);
+});
+
 /* ------------------------------------------------------------------ */
 /* 5. 记忆（v2）                                                        */
 /* ------------------------------------------------------------------ */

@@ -304,6 +304,7 @@ export function registerGroupB(suite) {
       name: 'lens_flow_demo',
       description: '预注册 dummy 工具，不可被覆盖',
       parameters: { type: 'object', properties: {}, additionalProperties: true },
+      output: { schema: {}, render: () => [] },
       execute: async () => { dummyCalls += 1; return { ok: true, dummy: true }; },
     };
     host.ctx.tools.register(dummyDef);
@@ -311,6 +312,7 @@ export function registerGroupB(suite) {
       name: registeredNameFor('demo'),
       description: '工作区 toolkit 工具 lens_ws_demo',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
+      output: { schema: {}, render: () => [] },
       execute: async () => ({ ok: true }),
     });
     try {

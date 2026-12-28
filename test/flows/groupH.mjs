@@ -1,4 +1,4 @@
-// 附录 B · H 安全（H01–H07，共 7 例）
+// 附录 B · H 安全（H01–H07，共 7 例）+ 0.4.0 宿主桩回归 1 例（不计入 84 例编号）
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -229,7 +229,7 @@ export function registerGroupH(suite) {
       // 外部同名工具先占住 lens_flow_x2 时 flow 不覆盖、不注册（B05 冲突保护）
       const mY = baseManifest({ name: 'y_conf' });
       await seedApprovedFlow({ home, workspace: ws, manifest: mY });
-      const occupier = { name: 'lens_flow_y_conf', description: '先占位的其它工具', parameters: { type: 'object', properties: {}, additionalProperties: true }, execute: async () => ({ ok: true }) };
+      const occupier = { name: 'lens_flow_y_conf', description: '先占位的其它工具', parameters: { type: 'object', properties: {}, additionalProperties: true }, output: { schema: {}, render: () => [] }, execute: async () => ({ ok: true }) };
       host.ctx.tools.register(occupier);
       handle.manager.syncNow(null, ws);
       assert.equal(host.tools.get('lens_flow_y_conf'), occupier, '同名占用冲突时不覆盖既有工具');
@@ -1094,6 +1094,87 @@ export function registerGroupHPart2(suite) {
         assert.equal(r5.ok, true, JSON.stringify(r5));
         assert.equal(r5.executed_actions, 2);
       } finally { env.close(); }
+    }
+  });
+
+  // 0.4.0 宿主桩回归：不编入 84 例 ID（G04 / flows.test.mjs 按 [A-H]NN 计数），单独计入 suite 总数。
+  suite.test('[0.4.0 宿主桩] 无 ctx.tools.has 时走 getRegistration 查重，并对 agent 作用域目标显式传 scope', async () => {
+    // ① 全局目标（state.agent=null → target=插件 ctx.tools，scoped=false）：mock-host 不提供 has，只提供 get/getRegistration
+    const home = freshDir('h08-home');
+    const ws = freshDir('h08-ws');
+    const host = createMockHost({ workspaceDir: ws, toolsHas: false });
+    const bridge = makeStubBridge();
+    const logger = makeSilentLogger();
+    const config = normalizeConfig({ home, flowsEnabled: true, takeover: true });
+    const handle = installFlows(host.ctx, { config, home, bridge, logger });
+    try {
+      assert.equal(typeof host.ctx.tools.has, 'undefined', '0.4.0 宿主桩不应有 ctx.tools.has');
+      assert.equal(typeof host.ctx.tools.getRegistration, 'function', '0.4.0 宿主桩应提供 getRegistration');
+      const occupier = {
+        name: 'lens_flow_h08_conf',
+        description: '先占位的其它工具',
+        parameters: { type: 'object', properties: {}, additionalProperties: true },
+        output: { schema: {}, render: () => [] },
+        execute: async () => ({ ok: true }),
+      };
+      host.ctx.tools.register(occupier);
+      await seedApprovedFlow({ home, workspace: ws, manifest: baseManifest({ name: 'h08_conf' }), confirmMode: null, confirmFirstN: null });
+      handle.manager.syncNow(null, ws);
+      assert.equal(host.tools.get('lens_flow_h08_conf'), occupier, '占用工具不被覆盖');
+      const calls = host.registrationScopes.filter((c) => c.name === 'lens_flow_h08_conf');
+      assert.ok(calls.length >= 1, '应先调用 getRegistration 显式查重');
+      assert.equal(calls[calls.length - 1].scope, undefined, '全局目标不传 scope（unscoped 视图）');
+      const st = await host.callTool('lens_flow', { action: 'status' }, 's_h08');
+      const conflict = (st.conflicts ?? []).find((c) => c.name === 'h08_conf');
+      assert.ok(conflict && /已被其它工具占用/.test(String(conflict.message ?? '')), '应命中显式查重冲突文案（非 register() 异常兜底）：' + JSON.stringify(st.conflicts));
+    } finally {
+      try { handle.manager.dispose(); } catch {}
+      host.dispose();
+      host.cleanup();
+    }
+
+    // ② agent 作用域目标（state.agent.ctx.tools 无 has）：getRegistration 必须收到 scope=agent，
+    //    否则 unscoped 视图会漏掉该 agent 作用域内的同名占用。
+    const home2 = freshDir('h08-home2');
+    const ws2 = freshDir('h08-ws2');
+    const host2 = createMockHost({ workspaces: { s_h08_scope: ws2 }, toolsHas: false });
+    const scopeCalls = [];
+    const scopedRegistered = [];
+    const agent = {
+      id: 's_h08_scope',
+      session: { id: 's_h08_scope' },
+      ctx: {
+        tools: {
+          getRegistration(name, scope) {
+            scopeCalls.push({ name, scope });
+            return name === 'lens_flow_h08_scope_conf' && scope === agent ? { name } : undefined;
+          },
+          register(definition) {
+            scopedRegistered.push(definition.name);
+            return () => {};
+          },
+        },
+      },
+    };
+    const handle2 = installFlows(host2.ctx, {
+      config: normalizeConfig({ home: home2, flowsEnabled: true, takeover: true }),
+      home: home2, bridge, logger,
+    });
+    try {
+      await seedApprovedFlow({ home: home2, workspace: ws2, manifest: baseManifest({ name: 'h08_scope_conf' }), confirmMode: null, confirmFirstN: null });
+      await seedApprovedFlow({ home: home2, workspace: ws2, manifest: baseManifest({ name: 'h08_scope_ok' }), confirmMode: null, confirmFirstN: null });
+      handle2.manager.syncNow(agent, ws2);
+      const confCall = scopeCalls.find((c) => c.name === 'lens_flow_h08_scope_conf');
+      assert.ok(confCall, '应调用 agent.ctx.tools.getRegistration');
+      assert.equal(confCall.scope, agent, '必须把 agent 作为 scope 传给 getRegistration（不能按 unscoped 视图漏检）');
+      assert.ok(!scopedRegistered.includes('lens_flow_h08_scope_conf'), 'agent 作用域内同名占用不被覆盖');
+      const okCall = scopeCalls.find((c) => c.name === 'lens_flow_h08_scope_ok');
+      assert.ok(okCall && okCall.scope === agent, '未占用流程也应带 scope 查重');
+      assert.ok(scopedRegistered.includes('lens_flow_h08_scope_ok'), '未占用流程注册到 agent 作用域');
+    } finally {
+      try { handle2.manager.dispose(); } catch {}
+      host2.dispose();
+      host2.cleanup();
     }
   });
 }

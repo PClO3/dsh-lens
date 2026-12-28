@@ -27,12 +27,128 @@ function pngSize(buffer) {
   return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
 }
 
+// ── DSH 0.4.0 工具定义/输出契约（dsh-tools entries.ts assertToolDefinition + pipeline createSuccessResult 的最小本地实现）──
+// 真宿主 register() 会拒绝缺 output{schema,render} 的定义；execute 返回的规范值必须是 lossless JSON，
+// 且要能通过 output.render(args, value) 渲染成内容块数组。mock host 同步校验，避免旧契约在单测里蒙混过关。
+function isPlainPrototype(value) {
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function lossyPath(value, seen = new Set(), at = 'value') {
+  if (value === null) return null;
+  if (typeof value === 'boolean' || typeof value === 'string') return null;
+  if (typeof value === 'number') return Number.isFinite(value) && !Object.is(value, -0) ? null : at;
+  if (typeof value !== 'object') return at + ' (' + typeof value + ')';
+  if (seen.has(value)) return at + ' (cycle)';
+  if (Array.isArray(value)) {
+    if (Object.getPrototypeOf(value) !== Array.prototype) return at + ' (array subclass)';
+    // 真实 snapshotJsonValue 要求数组的 Reflect.ownKeys 恰为下标 + length（dsh-util-values/src/index.ts:117）：
+    // 稀疏空洞、非枚举属性、符号属性、额外字符串属性都会让它返回 undefined。
+    if (Reflect.ownKeys(value).length !== value.length + 1) return at + ' (sparse array or extra own key)';
+    seen.add(value);
+    for (let i = 0; i < value.length; i += 1) {
+      const bad = lossyPath(value[i], seen, at + '[' + i + ']');
+      if (bad !== null) { seen.delete(value); return bad; }
+    }
+    seen.delete(value);
+    return null;
+  }
+  if (!isPlainPrototype(value)) return at + ' (non-plain object ' + (value?.constructor?.name ?? '?') + ')';
+  if (Object.keys(value).length !== Reflect.ownKeys(value).length) return at + ' (non-enumerable key)';
+  seen.add(value);
+  for (const key of Object.keys(value)) {
+    const bad = lossyPath(value[key], seen, at + '.' + key);
+    if (bad !== null) { seen.delete(value); return bad; }
+  }
+  seen.delete(value);
+  return null;
+}
+
+function isLosslessJson(value) {
+  return lossyPath(value) === null;
+}
+
+/** 与 0.4.0 snapshotJsonValue(value, {detach:true}) 同口径的普通 JSON 深拷贝（已先通过 lossyPath 校验）。 */
+function detachJson(value) {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(detachJson);
+  const out = {};
+  for (const key of Object.keys(value)) {
+    Object.defineProperty(out, key, { value: detachJson(value[key]), enumerable: true, configurable: true, writable: true });
+  }
+  return out;
+}
+
+function deepFreezeJson(value) {
+  if (value !== null && typeof value === 'object') {
+    for (const key of Object.keys(value)) deepFreezeJson(value[key]);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+function assertToolDefinition040(definition) {
+  if (!definition || typeof definition.name !== 'string' || !definition.name) {
+    throw new Error('tools.register 需要 name');
+  }
+  if (definition.name === 'run_code') {
+    throw new Error('tool name "run_code" is reserved and cannot be registered');
+  }
+  const output = definition.output;
+  if (!output || typeof output !== 'object'
+    || typeof output.render !== 'function'
+    || (output.presentationMeta !== undefined && typeof output.presentationMeta !== 'function')) {
+    throw new TypeError(`tool "${definition.name}" must declare output { schema, render, presentationMeta? }`);
+  }
+  if (!output.schema || typeof output.schema !== 'object' || Array.isArray(output.schema)) {
+    throw new TypeError(`tool "${definition.name}" output.schema must be a JSON Schema object`);
+  }
+  if (definition.timeoutMs !== undefined && (!Number.isFinite(definition.timeoutMs) || definition.timeoutMs <= 0)) {
+    throw new TypeError(`tool "${definition.name}" timeoutMs must be a positive finite number`);
+  }
+  if (!isLosslessJson(definition.parameters)) {
+    throw new Error(`tool "${definition.name}" parameters must be lossless JSON`);
+  }
+}
+
+/** 按 0.4.0 流水线校验成功值：lossless JSON → output.render 产出合法内容块；保留定义对象身份（就地包 execute）。 */
+function applyOutputContract(definition) {
+  if (definition.__mockOutputContractWrapped === true) return definition;
+  const originalExecute = definition.execute;
+  const render = definition.output.render;
+  Object.defineProperty(definition, '__mockOutputContractWrapped', { value: true, enumerable: false, configurable: true });
+  definition.execute = async (args, exec) => {
+    const value = await originalExecute(args, exec);
+    const badPath = lossyPath(value);
+    if (badPath !== null) {
+      throw new Error(`tool "${definition.name}" returned invalid output: value is not lossless JSON at ${badPath}`);
+    }
+    // 真实宿主把快照、深度冻结后的 detached 副本交给 output.render（dsh-tools/src/pipeline.ts:653-660），
+    // 而不是 execute 返回的原对象：render 不能依赖原对象身份/WeakMap，也不能改写该副本。
+    const renderValue = deepFreezeJson(detachJson(value));
+    let blocks;
+    try {
+      blocks = render(args, renderValue);
+    } catch (error) {
+      throw new Error(`tool "${definition.name}" output.render failed: ${error?.message ?? error}`);
+    }
+    if (!Array.isArray(blocks) || !isLosslessJson(blocks)) {
+      throw new Error(`tool "${definition.name}" output.render returned invalid content blocks`);
+    }
+    return value;
+  };
+  return definition;
+}
+
 export function createMockHost(options = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lens-host-'));
   const attachmentsDir = path.join(root, 'attachments');
   fs.mkdirSync(attachmentsDir, { recursive: true });
 
   const tools = new Map();
+  // 记录 getRegistration(name, scope) 调用（0.4.0 宿主桩：验证 flows.js 查重路径与 scope 传递）。
+  const toolRegistrationScopes = [];
   const effects = [];
   const sections = [];
   const logs = [];
@@ -145,19 +261,25 @@ export function createMockHost(options = {}) {
     },
     tools: {
       register(definition) {
-        if (!definition || typeof definition.name !== 'string' || !definition.name) {
-          throw new Error('tools.register 需要 name');
-        }
+        assertToolDefinition040(definition);
         if (tools.has(definition.name)) throw new Error(`工具名重复：${definition.name}`);
-        tools.set(definition.name, definition);
+        const registered = applyOutputContract(definition);
+        tools.set(definition.name, registered);
         return () => {
-          if (tools.get(definition.name) === definition) tools.delete(definition.name);
+          if (tools.get(definition.name) === registered) tools.delete(definition.name);
         };
       },
-      has(name) {
-        return tools.has(name);
-      },
+      // 0.4.0 ToolsService 没有 has()：options.toolsHas === false 时模拟 0.4.0 宿主桩（只留 get/getRegistration）。
+      ...(options.toolsHas === false ? {} : {
+        has(name) {
+          return tools.has(name);
+        },
+      }),
       get(name) {
+        return tools.get(name);
+      },
+      getRegistration(name, scope) {
+        toolRegistrationScopes.push({ name, scope });
         return tools.get(name);
       },
     },
@@ -244,6 +366,7 @@ export function createMockHost(options = {}) {
     services,
     sessionEvents,
     listeners,
+    registrationScopes: toolRegistrationScopes,
     ask: askState,
     get savedImagesCount() {
       return savedImages.length;

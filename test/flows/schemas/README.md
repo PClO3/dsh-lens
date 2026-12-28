@@ -16,7 +16,7 @@
 | `flow_signals.schema.json` | `<workspace>/.lens/flows/_signals.json` | `examples/signals_example.json` |
 | `flow_audit_line.schema.json` | `<home>/flows/<wsKey>.audit.jsonl` 的**单行对象**（两类行 `oneOf`：`host_ask`/`host_approval_denied` 统一 7 键简式 `{ts, run_id?, flow, event, risk, confirm_mode, action}`；`confirm`/`run`/`install`/`rollback`/`retire`/`auto_disable` 用 §5.5 模板字段） | `examples/audit_example.jsonl`（10 行，逐行校验） |
 | `flow_inflight.schema.json` | `<home>/flows/inflight-<wsKey>.json`（对象必填 `ws_key`，同账本 wsKey 口径；外发首个 `act` 前先入 `activeRuns` 再原子写；`finally` 先删文件再移出 `activeRuns`；成对操作串行） | `examples/inflight_example.json` |
-| `flow_result.schema.json` | `lens_flow_<name>` 返回给模型的 payload（§4.5 **三种形状**：成功 / 运行时失败 / 执行前拒绝；`post` 回帧口径见 §4.5/R-18） | `examples/result_success_example.json`、`result_failure_example.json`、`result_failure_unknown_example.json`、`result_rejection_example.json`（`duplicate_call` 执行前拒绝最小形状；执行前拒绝另含入口已 aborted 的 `cancelled`） |
+| `flow_result.schema.json` | `lens_flow_<name>` 返回给模型的 payload（§4.5 **三种形状**：成功 / 运行时失败 / 执行前拒绝；`post` 回帧口径见 §4.5/R-18）。**DSH 0.4.0 适配**：success/failure 增加两个可选普通字段 `attachment`（回帧附件引用）与 `fallback_hint`（自动停用提示）——0.4.0 只接受 lossless JSON 且 render 收到的是快照副本，原 0.3.0 的 non-enumerable `__attachment`/hidden `fallback_hint` 无法传递 | `examples/result_success_example.json`、`result_failure_example.json`、`result_failure_unknown_example.json`、`result_rejection_example.json`（`duplicate_call` 执行前拒绝最小形状；执行前拒绝另含入口已 aborted 的 `cancelled`） |
 | `check_examples.mjs` | ——（独立自检脚本，纯 Node ESM，无依赖） | —— |
 | `README.md` | 本文件 | —— |
 

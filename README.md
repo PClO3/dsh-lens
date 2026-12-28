@@ -4,7 +4,7 @@
 
 English: a vision-based computer-use plugin for DeepSeek Harness. It sees pixels, numbers what it sees, and operates the mouse and keyboard.
 
-当前版本：**v1.14.0** · 平台：Windows 10 1809+ / Windows 11（x64）
+当前版本：**v1.14.0** · 平台：Windows 10 1809+ / Windows 11（x64） · 已适配 DSH 0.4.0-rc.1
 
 ---
 
@@ -24,13 +24,58 @@ English: a vision-based computer-use plugin for DeepSeek Harness. It sees pixels
 ## 环境要求
 
 - Windows 10 1809 或更高版本（x64）
-- DSH Desktop（基准 0.2.2-rc.5）
-- DSH 自带 Python 3.12（含 `numpy` + `Pillow`，无需 `pip install`）
+- DSH Desktop（推荐 **0.4.0-rc.1**；预设模板 `presets/lens-full.patch.yml` 按 0.4.0 标准预设编写）
+- DSH 自带 Python 3.12（含 `numpy` + `Pillow`，置顶授权弹窗用自带 `tkinter`，通常无需 `pip install`；若改用自己安装的 Python，需确保这三样可用）
 - Windows 内置 OCR 语言包（推荐 `zh-Hans-CN`）
 
 ## 安装
 
-### 方式 A：在 DSH 插件管理器里安装（推荐）
+> **命名与兼容约定（重要）**：包名、安装目录名、客户端模块 id 统一为 **`dsh-lens`**。
+> 插件行 id（`cu-lens`、`cu-lens-settings`）、默认数据目录（`<DSH_HOME>/storages/cu-lens`）、环境变量（`CU_LENS_HOME`、`CU_LENS_PYTHON`）与 `lens_*` 工具名，是为兼容旧配置、既有记忆与脚本而**有意保留**的——看到它们带 `cu-` 不要当成残留改名，改了会读不到原来的设置与记忆。
+
+### 方式 A：交给 Agent 帮你安装（最省事，推荐）
+
+不用自己翻目录、改 YAML。把下面代码块里的文字**整段复制**，直接发给你的 DSH 会话（或任何能操作这台电脑文件的 AI Agent）即可。它会自己下载代码、检查 Python、备份配置、写好插件行并做只读验收；中途需要重启 DSH 会先问你，出问题也会告诉你怎么回滚。
+
+```text
+请帮我在 Windows 上安装 DSH 插件 dsh-lens，仓库：https://github.com/PClO3/dsh-lens
+它是看屏幕（截图 + Windows OCR）并操作键鼠的插件。请谨慎操作，先备份再改配置，不要弄坏我现有的其他插件和配置。
+
+命名约定（不要当成残留错误去改）：包名和安装目录名是 dsh-lens；插件行 id（cu-lens、cu-lens-settings）、数据目录 storages/cu-lens、环境变量 CU_LENS_HOME 与工具名 lens_* 是兼容旧版有意保留的。
+
+请按步骤执行：
+1. 定位 DSH 数据目录：默认 %USERPROFILE%\.dsh（若设了 DSH_HOME 则以它为准），桌面端 profile 默认在 <DSH_HOME>\profiles\desktop。确认其中的 cordis.patch.yml 存在。
+2. 获取代码并放到固定位置：git clone https://github.com/PClO3/dsh-lens.git，或下载 https://github.com/PClO3/dsh-lens/archive/refs/heads/main.zip 解压。
+   推荐安装目录为 <DSH_HOME>\plugins\dsh-lens。注意解压/克隆后的文件要直接放在 dsh-lens\ 下（即 dsh-lens\package.json 存在，不要多套一层 dsh-lens\dsh-lens-... 子目录）。
+   若目标目录已存在：先告诉我里面已有什么，问我是覆盖升级还是换目录，不要直接清空删除。
+3. 检查 Python（需要 numpy、Pillow、tkinter）：
+   优先用 DSH 自带 Python：<DSH安装目录>\resources\runtime\primary-runtime\dependencies\python\python.exe（找不到就在 DSH 安装目录下找 python.exe）。
+   实测运行该 python.exe -c "import numpy, PIL, tkinter; print('ok')"，必须输出 ok。不通过就停下告诉我原因，让我选修复依赖还是换 Python，不要擅自改我的系统全局环境。
+4. 先问我想要哪种挂载方式，再备份并更新 profile 的 cordis.patch.yml：
+   ① 完整预设模式（推荐）：参照仓库 presets/lens-full.patch.yml，新增（或替换旧的）preset-computer-use-lens-full 预设块，内含标准编程工具 + Lens 工具行。注意把模板里 cu-lens 的 name 占位路径改成实际安装目录的 file:/// 正斜杠路径（如 file:///C:/Users/我/.dsh/plugins/dsh-lens/index.js），不要残留 C:/path/to/... 占位符。
+   ② 只加到我的现有预设：把 cu-lens 这一行（参考 presets/lens-full.patch.yml 末尾的 config）加进我指定预设的 plugins: 列表里，name 写 file:/// 正斜杠绝对路径。
+   ③ 设置页 / 侧栏语音按钮入口（默认需要，因为 DSH 只从根层 Loader 行发现客户端模块）：在 profile 顶层（根层，不要塞进预设 plugins: 里面）确保有一条 settingsOnly 行：
+       - insert:
+           - id: cu-lens-settings
+             name: 'file:///<dsh-lens目录正斜杠绝对路径>/index.js'
+             config:
+               settingsOnly: true
+               home: '<DSH_HOME正斜杠>/storages/cu-lens'
+   同时检查预设内 cu-lens 行 config：home 必须与 cu-lens-settings 完全一致（默认 <DSH_HOME正斜杠>/storages/cu-lens）；pythonPath 写明第 3 步验证通过的 python.exe 正斜杠路径；hotkeys.enabled 默认 true（Ctrl+Alt+Z 说话 / Ctrl+Alt+X 急停，不想要全局热键可改 false）；compactTools: true。
+   - 改之前先把原 cordis.patch.yml 复制备份为同目录 cordis.patch.yml.bak-dsh-lens-YYYYMMDD-HHmmss。
+   - 若已有 id 为 cu-lens 或 cu-lens-settings 的行：就地更新其 name/config，绝不要重复插入同 id 行；原有 !!js 标签必须原样保留（不要用不支持 !!js 的 YAML 库整体重写整个文件）。
+5. 改后静态自检：YAML 能解析（含 !!js 时用支持自定义 tag 的解析器）、没有重复插件行 id、没有占位路径残留、所有 name 指向的 index.js 真实存在、两处 home 字符串完全一致。用 diff 给我展示改动。
+6. 提醒我保存工作并重启 DSH 使其生效。不要在没有提醒我的情况下直接杀掉 DSH 进程。
+7. 重启后帮我做只读验收（未经我同意不要做真实鼠标点击或键盘输入）：
+   - 用 plugin_manager list_plugins 或只读检查确认 cu-lens / cu-lens-settings 已启用且 active、无加载报错。
+   - 在挂着 Lens 的会话里调一次状态检查：compactTools: true 时调用 lens 工具传 {"tool":"status","args":{}}；否则调用 lens_status。确认引擎 / Python / OCR 状态并如实汇报。
+   - 告诉我打开「设置 → Lens」（应能显示四项设置）和「Plugins」（插件标题显示 dsh-lens，无旧 CU 前缀）确认。
+8. 最后汇总给我：安装目录绝对路径、profile 备份文件绝对路径、改动了哪些行、验收结果。若我要回滚：用第 4 步备份覆盖 cordis.patch.yml 并重启 DSH；彻底卸载可删除插件目录，但 storages/cu-lens 里存着我的记忆与设置，删除前必须先问我。
+```
+
+也可以只发一句话偷懒：**「帮我安装这个 DSH 插件：https://github.com/PClO3/dsh-lens ，按它 README 里的『交给 Agent 帮你安装』流程来」**，让 Agent 自己来读这份 README。
+
+### 方式 B：在 DSH 插件管理器里安装（图形界面）
 
 1. 把本仓库克隆或下载到本机固定目录，例如：
 
@@ -41,39 +86,19 @@ English: a vision-based computer-use plugin for DeepSeek Harness. It sees pixels
 2. 打开 DSH Desktop，左侧进入 **Plugins**（插件）→ **Add plugin** → **Install a third-party plugin**
 3. 粘贴 `dsh-lens` 目录的**绝对路径**（例如 `C:\path\to\dsh-lens`），点 **Install**
 4. 打开该 bundle 的开关；如果出现 **Enable now**，点它立即启用
-5. 重启 DSH 后调用一次 `lens_status`，确认 Python、OCR、输入三条链路正常
+5. 重启 DSH 后调用一次状态检查（经典模式 `lens_status`，或单入口模式 `lens` 传 `{"tool":"status","args":{}}`），确认 Python、OCR、输入三条链路正常
 
 > 本地目录安装是**链接安装**：DSH 记录的是这个目录，不会复制一份，装好后不要移动或删除该目录。
-
-### 方式 B：让 DSH 模型安装
-
-有 `plugin_manager` 工具的会话里，让模型调用：
-
-```text
-plugin_manager install_bundle，target = 本目录绝对路径
-```
-
-这个操作需要 `danger-full-access` 或用户对该次调用的批准；没有权限时会被拒绝，按方式 A 手动安装。
+>
+> 插件自带 `cordis.patch.yml` 默认 `config: {}`（热键关闭、`compactTools` 默认关闭）。如果想要 `compactTools`、全局热键或完整标准工具预设，请改用方式 A / C，或参考 `presets/lens-full.patch.yml` 调整该行 config；若设置页没有出现，按 [docs/SETTINGS.md](docs/SETTINGS.md) §2 补一条根层 `settingsOnly: true` 行即可。
 
 ### 方式 C：手工安装
 
-见 [docs/INSTALL.md](docs/INSTALL.md)。不建议手改 profile 的 `cordis.patch.yml`，安装、启用和卸载交给插件管理器。
-
-> **可选配置**：全局热键默认关闭，可在插件配置里开启（模板 `presets/lens-full.patch.yml` 已带）：
->
-> ```yaml
-> config:
->   hotkeys:
->     enabled: true
->     talk: Ctrl+Alt+Z
->     panic: Ctrl+Alt+X
-> ```
->
-> 设置页需要在 profile 根层加一条 `settingsOnly: true` 的全局行，具体示例见 [docs/SETTINGS.md](docs/SETTINGS.md)。只装插件不配这两项时，Lens 工具仍然可用。
+手工把仓库内容放到固定目录（如 `%USERPROFILE%\.dsh\plugins\dsh-lens`），将 `presets/lens-full.patch.yml` 合并进 profile `cordis.patch.yml`（替换其中的占位路径），并按 [docs/SETTINGS.md](docs/SETTINGS.md) §2 补根层 `settingsOnly: true` 行（`home` 与 `cu-lens` 行一致）。完整步骤、卸载与回滚见 [docs/INSTALL.md](docs/INSTALL.md)。
 
 ## 使用
 
-安装并启用后，直接用自然语言让模型操作屏幕即可，例如「帮我看一下当前窗口，点击确定按钮」。模型会按需调用以下工具（全工具预设默认把 12 个基础工具合并为单个 `lens` 元工具）：
+安装并启用后，直接用自然语言让模型操作屏幕即可，例如「帮我看一下当前窗口，点击确定按钮」。模型会按需调用以下工具（全工具预设默认把基础工具合并为单个 `lens` 元工具）：
 
 | 工具 | 用途 |
 |---|---|
@@ -89,26 +114,26 @@ plugin_manager install_bundle，target = 本目录绝对路径
 | `lens_harness` | 查看/重载本工作区的 `.lens/HARNESS.md` |
 | `lens_toolkit` | 管理工作区自造工具（`.lens/tools/*.json`） |
 
-使用 `lens` 元工具时调用格式为：
+使用 `lens` 元工具时调用格式为（`tool` 用短名，不带 `lens_` 前缀）：
 
 ```json
 {"tool":"screenshot","args":{"max_width":1024}}
 ```
 
-经典 12 工具模式仍是代码默认，可在配置中设 `compactTools: false`；其他工具如流程工具 `lens_flow`、工作区工具 `lens_ws_*` 保持独立。
+例如状态检查是 `{"tool":"status","args":{}}`。经典多工具模式可在配置中设 `compactTools: false`；其他工具如流程工具 `lens_flow`、工作区工具 `lens_ws_*` 保持独立。
 
 ### 设置页
 
 在 DSH **设置 → Lens** 可以配置四项：
 
 - **给 Agent 定的规矩**：保存后自动注入系统提示
-- **Lens 工具使用授权**：`ask` 每次询问、`session` 本会话询问一次、`allow` 直接允许
+- **Lens 工具使用授权**：`ask` 每次询问、`session` 本会话询问一次、`allow` 直接允许（默认 `allow`，介意模型自动点屏幕的话建议改成 `ask` 或 `session`，确认走置顶弹窗）
 - **打字方式**：`gradual`（逐字）/ `instant`（一次输入）
 - **说话时屏蔽其他应用声音**：开/关
 
 配置详情、置顶授权弹窗与冒烟步骤见 [docs/SETTINGS.md](docs/SETTINGS.md)。
 
-### 全局热键（默认关闭，需在配置中启用）
+### 全局热键（需在配置中启用；全工具预设模板默认开启）
 
 - `Ctrl+Alt+Z`：语音插话——按一次开始录音，再按一次结束；识别后发送到目标会话
 - `Ctrl+Alt+X`：急停 / 解除

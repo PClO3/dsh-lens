@@ -115,6 +115,48 @@
         }
       }
     },
+    "imageAttachment": {
+      "description": "回帧附件引用（DSH 0.4.0：可枚举普通 JSON 字段 attachment，随结果返回并供 render 追加图块；原 0.3.0 的 non-enumerable __attachment 在 0.4.0 lossless JSON 下非法）。",
+      "type": "object",
+      "required": [
+        "attachmentId",
+        "mediaType",
+        "bytes",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "attachmentId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mediaType": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "name": {
+          "type": "string"
+        },
+        "coordinateSpace": {
+          "type": "object"
+        },
+        "originalDimensions": {
+          "type": "object"
+        }
+      }
+    },
     "failedStep": {
       "description": "运行时失败步：code == error.code（流程级码）；action_code 仅在 code == \"action_failed\" 时出现（引擎动作码 not_found（含 ambiguous：引擎无独立 ambiguous 码，实为 not_found 且 error.detail.ambiguous===true）/foreground_required/input_blocked/guard_blocked/bad_args/unsupported/ocr_unavailable 等）；纯等待步 action 可为 null。",
       "type": "object",
@@ -248,6 +290,14 @@
         },
         "footer": {
           "type": "string"
+        },
+        "fallback_hint": {
+          "type": "string",
+          "minLength": 1,
+          "description": "仅自动停用（disabled_failed）时出现的恢复提示；0.4.0 起为可枚举可选字段，原为 non-enumerable。"
+        },
+        "attachment": {
+          "$ref": "#/$defs/imageAttachment"
         }
       }
     },
@@ -329,6 +379,14 @@
         },
         "footer": {
           "type": "string"
+        },
+        "fallback_hint": {
+          "type": "string",
+          "minLength": 1,
+          "description": "仅自动停用（disabled_failed）时出现的恢复提示；0.4.0 起为可枚举可选字段，原为 non-enumerable。"
+        },
+        "attachment": {
+          "$ref": "#/$defs/imageAttachment"
         }
       }
     },

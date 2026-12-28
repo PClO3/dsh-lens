@@ -166,7 +166,7 @@ plugin_manager install_bundle
 
 | 检查 | 期望 |
 |---|---|
-| 插件列表 | 出现本插件标题「CU Lens 屏幕操作」/描述/图标（来自 `locale/*.json` 的 `meta`） |
+| 插件列表 | 出现本插件标题「dsh-lens」/描述/图标（来自 `locale/*.json` 的 `meta`） |
 | 插件详情页 | 能打开 `docs/DETAIL.md`（需要 locale 的 `meta.detail` 指向它；若未配置则回退 README） |
 | Lens 设置页 | DSH 设置弹窗左侧出现「Lens」，四项设置（含三档工具授权、说话时屏蔽其他应用声音）可读可存（需 profile 根层全局 `settingsOnly` 行，见 [SETTINGS.md](SETTINGS.md)；未加全局行时 `/lens/settings` 接口仍可用，但设置页不显示）；
 | 置顶授权弹窗 | `python engine/auth_prompt.py --check` 输出 `{"ok": true, ...}`；设置为「每次调用都询问」或「本会话询问一次」后，调用 Lens 工具时弹窗出现在所有窗口最上方，可直接点「允许」/「拒绝」，无需切回 DSH 页面 |

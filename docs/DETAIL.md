@@ -1,4 +1,4 @@
-# CU Lens 屏幕操作 · 用像素看屏幕，用编号点目标
+# dsh-lens · 用像素看屏幕，用编号点目标
 
 `dsh-lens` 是一个 DSH 的 computer-use 插件：把屏幕截成图，用 Windows 内置 OCR 和经典 CV 找出文字/按钮，给每个可点目标编号，再通过 `SendInput` 动鼠标键盘。
 
